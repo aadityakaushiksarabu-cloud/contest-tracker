@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "aaditya.contests",
   "name": "CP Contests",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Aaditya Kaushik Sarabu",
   "license": "MIT",
-  "description": "Upcoming competitive programming contests from Codeforces, AtCoder, CodeChef, and LeetCode (plus CSES quick link) with categories, IST countdowns, reminders, and one-click registration.",
+  "description": "Upcoming competitive programming contests from Codeforces, AtCoder, CodeChef, and LeetCode (plus CSES quick link), segregated into official and external/sponsored rounds, with IST countdowns, tag-filtered reminders, and one-click registration.",
   "kinds": [
     "bar-widget"
   ],
@@ -33,6 +33,8 @@
       "refreshMinutes": 30,
       "remindersEnabled": true,
       "reminderLeadMinutes": [60, 15],
+      "reminderTags": [],
+      "hostFilter": "all",
       "platforms": ["CF", "AC", "CC", "LC"]
     },
     "schema": [
@@ -65,6 +67,18 @@
         "type": "array",
         "label": "Reminder lead times in minutes (e.g. [60, 15])",
         "defaultValue": [60, 15]
+      },
+      {
+        "key": "reminderTags",
+        "type": "array",
+        "label": "Alert only for matching contest tags (empty = all; e.g. [\"Div. 2\", \"Beginner\"])",
+        "defaultValue": []
+      },
+      {
+        "key": "hostFilter",
+        "type": "string",
+        "label": "Default host filter (all, official, or external)",
+        "defaultValue": "all"
       },
       {
         "key": "platforms",

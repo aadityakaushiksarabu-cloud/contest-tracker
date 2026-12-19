@@ -211,14 +211,60 @@ assert.strictEqual(M.formatCountdown(42, true), "42s");
 
 // 9. Due reminders (no double-firing, respects mute)
 const remList = [
-  { id: "CF:1", startSec: now + 2400, endSec: now + 9600, platform: "CF", name: "R1", category: "Div. 3", url: "https://codeforces.com/contestRegistration/1" },
-  { id: "CF:2", startSec: now + 600, endSec: now + 7800, platform: "CF", name: "R2", category: "Div. 2", url: "https://codeforces.com/contestRegistration/2" },
-  { id: "CF:3", startSec: now + 600, endSec: now + 7800, platform: "CF", name: "Muted", category: "Div. 1", url: "https://codeforces.com/contestRegistration/3" },
-  { id: "AC:1", startSec: now - 30, endSec: now + 5970, platform: "AC", name: "Live", category: "Beginner", url: "https://atcoder.jp/contests/abc1" }
+  { id: "CF:1", startSec: now + 2400, endSec: now + 9600, platform: "CF", name: "R1", category: "Div. 3", tags: ["Div. 3"], hostType: "official", url: "https://codeforces.com/contestRegistration/1" },
+  { id: "CF:2", startSec: now + 600, endSec: now + 7800, platform: "CF", name: "R2", category: "Div. 2", tags: ["Div. 2"], hostType: "official", url: "https://codeforces.com/contestRegistration/2" },
+  { id: "CF:3", startSec: now + 600, endSec: now + 7800, platform: "CF", name: "Muted", category: "Div. 1", tags: ["Div. 1"], hostType: "official", url: "https://codeforces.com/contestRegistration/3" },
+  { id: "AC:1", startSec: now - 30, endSec: now + 5970, platform: "AC", name: "Live", category: "Beginner", tags: ["Beginner"], hostType: "external", url: "https://atcoder.jp/contests/abc1" },
+  { id: "CF:4", startSec: now + 1800, endSec: now + 9000, platform: "CF", name: "Combined", category: "Div. 1+2", tags: ["Div. 1", "Div. 2"], hostType: "official", url: "https://codeforces.com/contestRegistration/4" }
 ];
-const due = M.findDueReminders(remList, now, [60, 15], { "CF:2@15": now - 10 }, { "CF:3": true });
-assert.strictEqual(due.length, 2);
+const due = M.findDueReminders(remList, now, [60, 15], { "CF:2@15": now - 10 }, { "CF:3": true }, []);
+assert.strictEqual(due.length, 3);
 assert.strictEqual(due[0].key, "CF:1@60");
 assert.strictEqual(due[1].key, "AC:1@0");
+assert.strictEqual(due[2].key, "CF:4@60");
+
+// 10. Official vs External segregation
+assert.strictEqual(M.classifyHost("CF", "Codeforces Round 1142 (Div. 2)", "2303"), "official");
+assert.strictEqual(M.classifyHost("CF", "Educational Codeforces Round 200 (Rated for Div. 2)", "2310"), "official");
+assert.strictEqual(M.classifyHost("CF", "Hello 2027", "2306"), "official");
+assert.strictEqual(M.classifyHost("CF", "2026-2027 ICPC, SWERC (Unrated, Online Mirror, ICPC Rules, Teams Preferred)", "2299"), "external");
+assert.strictEqual(M.classifyHost("CF", "ICPC 2026 Online Challenge 2 powered by Huawei", "2291"), "external");
+assert.strictEqual(M.classifyHost("CF", "Pinely Round 5 (Div. 1 + Div. 2)", "2350"), "external");
+
+assert.strictEqual(M.classifyHost("AC", "AtCoder Beginner Contest 491", "abc491"), "official");
+assert.strictEqual(M.classifyHost("AC", "AtCoder Goods Programming Contest (AtCoder Beginner Contest 490)", "abc490"), "official");
+assert.strictEqual(M.classifyHost("AC", "AtCoder Grand Contest 081", "agc081"), "official");
+assert.strictEqual(M.classifyHost("AC", "UNIQUE VISION Programming Contest 2026 (Christmas AtCoder Beginner Contest 489)", "abc489"), "external");
+assert.strictEqual(M.classifyHost("AC", "ALGO ARTIS Programming Contest 2027 January（AtCoder Regular Contest-- 235）", "arc235"), "external");
+assert.strictEqual(M.classifyHost("AC", "The 4th Masters Championship-qual-", "masters2027-qual"), "external");
+
+assert.strictEqual(M.classifyHost("CC", "Starters 270", "START270"), "official");
+assert.strictEqual(M.classifyHost("CC", "Monday Munch - DSA Challenge 034 (Rated)", "DSAMONDAY034"), "official");
+assert.strictEqual(M.classifyHost("CC", "Campus Chapter Contest", "CCCH2026"), "external");
+
+assert.strictEqual(M.classifyHost("LC", "Weekly Contest 533", "weekly-contest-533"), "official");
+assert.strictEqual(M.classifyHost("LC", "Biweekly Contest 198", "biweekly-contest-198"), "official");
+
+// 11. Tag extraction & tag-filtered reminders
+const div12Tags = M.extractTags("CF", "Codeforces Round 1142 (Div. 1 + Div. 2)", "2302");
+assert.ok(div12Tags.includes("Div. 1") && div12Tags.includes("Div. 2"));
+const eduTags = M.extractTags("CF", "Educational Codeforces Round 200 (Rated for Div. 2)", "2310");
+assert.ok(eduTags.includes("Educational") && eduTags.includes("Div. 2"));
+const sponsoredAbcTags = M.extractTags("AC", "UNIQUE VISION Programming Contest 2026 (Christmas AtCoder Beginner Contest 489)", "abc489");
+assert.deepStrictEqual(Array.from(sponsoredAbcTags), ["Beginner"]);
+
+// Only Div. 2 -> matches CF:4 (Div. 1+2), skips CF:1 (Div. 3) and AC:1 (Beginner)
+const dueDiv2 = M.findDueReminders(remList, now, [60, 15], { "CF:2@15": now - 10 }, { "CF:3": true }, ["Div. 2"]);
+assert.strictEqual(dueDiv2.length, 1);
+assert.strictEqual(dueDiv2[0].key, "CF:4@60");
+
+// Only Beginner -> matches AC:1 (even though external)
+const dueBeg = M.findDueReminders(remList, now, [60, 15], {}, {}, ["Beginner"]);
+assert.strictEqual(dueBeg.length, 1);
+assert.strictEqual(dueBeg[0].key, "AC:1@0");
+
+// Reject unknown/markup tags
+const normTags = M.normalizeReminderTags(["Div. 2", "<script>alert(1)</script>", "Beginner", "Div. 2", "Bogus"]);
+assert.deepStrictEqual(Array.from(normTags), ["Div. 2", "Beginner"]);
 
 console.log("ALL MODEL TESTS PASSED");

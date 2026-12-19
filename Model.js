@@ -36,6 +36,20 @@ var PLATFORM_NAMES = {
   CSES: "CSES"
 }
 
+var REMINDER_TAGS = [
+  "Div. 1", "Div. 2", "Div. 3", "Div. 4",
+  "Educational", "Global", "Special", "ICPC",
+  "Beginner", "Regular", "Grand", "Heuristic",
+  "Starters", "Cook-Off", "Lunchtime", "DSA",
+  "Weekly", "Biweekly"
+]
+
+var REMINDER_TAG_SET = (function() {
+  var map = {}
+  for (var i = 0; i < REMINDER_TAGS.length; i++) map[REMINDER_TAGS[i]] = true
+  return map
+})()
+
 var SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 var SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -185,6 +199,120 @@ function classifyLeetCode(title, slug) {
   return "Contest"
 }
 
+// Segregates site-hosted official rounds ("official") from externally hosted,
+// online-mirror, university, or company-sponsored contests ("external").
+function classifyHost(platform, name, codeOrSlug) {
+  var n = String(name || "").trim()
+  var c = String(codeOrSlug || "").trim()
+  var cl = c.toLowerCase()
+  var cu = c.toUpperCase()
+
+  if (platform === "CF") {
+    if (/online mirror|powered by|icpc|kotlin heroes|pinely|codeton|\bepic\b|rayan|mirror|university|school|cup\b|championship|challenge/i.test(n)) {
+      return "external"
+    }
+    if (/^(Educational\s+)?Codeforces\s+(Beta\s+|Global\s+)?Round\b|^Hello\s+\d{4}\b|^Good Bye\s+\d{4}\b/i.test(n)) {
+      return "official"
+    }
+    return "external"
+  }
+
+  if (platform === "AC") {
+    // AtCoder's own series start with "AtCoder " (e.g. AtCoder Beginner/Regular/Grand/Heuristic
+    // Contest, or AtCoder Goods Programming Contest). Company-sponsored titles prefix the
+    // sponsor's name (e.g. "UNIQUE VISION Programming Contest ... (AtCoder Beginner Contest 489)").
+    if (/^AtCoder\s+/i.test(n)) return "official"
+    return "external"
+  }
+
+  if (platform === "CC") {
+    if (/online mirror|powered by|icpc|university|college|collegiate|chapter/i.test(n)) {
+      return "external"
+    }
+    if (/^(START|COOK|LTIME|DSAMONDAY)\d+/i.test(cu) || /^(Starters|Cook[- ]?Off|Lunchtime|Long Challenge|Monday Munch\s*-\s*DSA Challenge)\b/i.test(n)) {
+      return "official"
+    }
+    return "external"
+  }
+
+  if (platform === "LC") {
+    if (/^(weekly|biweekly)-contest-/i.test(cl) || /^(Weekly|Biweekly)\s+Contest\b/i.test(n)) {
+      return "official"
+    }
+    return "external"
+  }
+
+  return "external"
+}
+
+function addUniqueTag(arr, tag) {
+  if (tag && REMINDER_TAG_SET[tag] && arr.indexOf(tag) === -1) arr.push(tag)
+}
+
+// Extracts normalized reminder tags so e.g. "Div. 1 + Div. 2" matches both
+// "Div. 1" and "Div. 2", and sponsored AtCoder Beginner contests match "Beginner".
+function extractTags(platform, name, codeOrSlug) {
+  var n = String(name || "")
+  var s = String(codeOrSlug || "").toLowerCase()
+  var tags = []
+
+  if (platform === "CF") {
+    if (/Div\.?\s*1\s*\+\s*Div\.?\s*2|Div\.?\s*1\s*\+\s*2/i.test(n)) {
+      addUniqueTag(tags, "Div. 1")
+      addUniqueTag(tags, "Div. 2")
+    } else {
+      if (/Div\.?\s*1\b/i.test(n)) addUniqueTag(tags, "Div. 1")
+      if (/Div\.?\s*2\b/i.test(n)) addUniqueTag(tags, "Div. 2")
+    }
+    if (/Div\.?\s*3\b/i.test(n)) addUniqueTag(tags, "Div. 3")
+    if (/Div\.?\s*4\b/i.test(n)) addUniqueTag(tags, "Div. 4")
+    if (/Educational/i.test(n)) addUniqueTag(tags, "Educational")
+    if (/Global Round/i.test(n)) addUniqueTag(tags, "Global")
+    if (/Hello\s+\d{4}|Good Bye\s+\d{4}/i.test(n)) addUniqueTag(tags, "Special")
+    if (/ICPC/i.test(n)) addUniqueTag(tags, "ICPC")
+  } else if (platform === "AC") {
+    if (/^abc\d+/.test(s) || /Beginner Contest/i.test(n)) addUniqueTag(tags, "Beginner")
+    if (/^arc\d+/.test(s) || /Regular Contest/i.test(n)) addUniqueTag(tags, "Regular")
+    if (/^agc\d+/.test(s) || /Grand Contest/i.test(n)) addUniqueTag(tags, "Grand")
+    if (/^ahc\d+/.test(s) || /Heuristic Contest/i.test(n)) addUniqueTag(tags, "Heuristic")
+  } else if (platform === "CC") {
+    if (/Starters/i.test(n) || /^start\d+/.test(s)) addUniqueTag(tags, "Starters")
+    if (/Cook[- ]?Off/i.test(n) || /^cook\d+/.test(s)) addUniqueTag(tags, "Cook-Off")
+    if (/Lunchtime/i.test(n) || /^ltime\d+/.test(s)) addUniqueTag(tags, "Lunchtime")
+    if (/DSA Challenge/i.test(n) || /dsamonday/i.test(s)) addUniqueTag(tags, "DSA")
+  } else if (platform === "LC") {
+    if (/biweekly/i.test(n) || /biweekly/i.test(s)) addUniqueTag(tags, "Biweekly")
+    else if (/weekly/i.test(n) || /weekly/i.test(s)) addUniqueTag(tags, "Weekly")
+  }
+
+  return tags
+}
+
+function normalizeReminderTags(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return []
+  var out = []
+  for (var i = 0; i < arr.length && out.length < REMINDER_TAGS.length; i++) {
+    var t = cleanDisplayText(arr[i], 24)
+    if (REMINDER_TAG_SET[t] && out.indexOf(t) === -1) out.push(t)
+  }
+  return out
+}
+
+function safeHostFilter(mode) {
+  var m = String(mode || "").trim().toLowerCase()
+  if (m === "official" || m === "external") return m
+  return "all"
+}
+
+function contestMatchesReminderTags(contest, reminderTags) {
+  if (!Array.isArray(reminderTags) || reminderTags.length === 0) return true
+  if (!contest || !Array.isArray(contest.tags) || contest.tags.length === 0) return false
+  for (var i = 0; i < contest.tags.length; i++) {
+    if (reminderTags.indexOf(contest.tags[i]) !== -1) return true
+  }
+  return false
+}
+
 function makeContest(platform, rawId, name, category, startSec, durationSec, url, isLive) {
   var idPart = safeId(rawId, 64)
   if (!idPart) return null
@@ -194,12 +322,17 @@ function makeContest(platform, rawId, name, category, startSec, durationSec, url
   var cleanName = cleanDisplayText(name, MAX_TEXT_LEN)
   if (!cleanName) return null
   var cleanCat = cleanDisplayText(category, 32) || "Contest"
+  var hostType = classifyHost(platform, cleanName, idPart)
+  var tags = extractTags(platform, cleanName, idPart)
   return {
     id: platform + ":" + idPart,
     platform: platform,
     platformName: PLATFORM_NAMES[platform] || platform,
     name: cleanName,
     category: cleanCat,
+    hostType: hostType,
+    isOfficial: hostType === "official",
+    tags: tags,
     startSec: Math.floor(Number(startSec)),
     durationSec: Math.floor(Number(durationSec)),
     endSec: Math.floor(Number(startSec)) + Math.floor(Number(durationSec)),
@@ -403,6 +536,9 @@ function mergeContests(byPlatform, nowSec, enabledPlatforms) {
         platformName: c.platformName,
         name: c.name,
         category: c.category,
+        hostType: c.hostType === "official" ? "official" : "external",
+        isOfficial: c.hostType === "official",
+        tags: Array.isArray(c.tags) ? c.tags : extractTags(c.platform, c.name, c.id.split(":").slice(1).join(":")),
         startSec: c.startSec,
         durationSec: c.durationSec,
         endSec: c.endSec,
@@ -534,9 +670,11 @@ function normalizeLeadMinutes(arr) {
 }
 
 // Determines which reminders should fire right now without repeating already-sent ones.
-function findDueReminders(contests, nowSec, leadMinutes, sentMap, mutedMap) {
+// If reminderTags is non-empty, only contests matching at least one tag trigger alerts.
+function findDueReminders(contests, nowSec, leadMinutes, sentMap, mutedMap, reminderTags) {
   if (!Array.isArray(contests) || contests.length === 0) return []
   var leads = normalizeLeadMinutes(leadMinutes)
+  var tags = normalizeReminderTags(reminderTags)
   var sent = sentMap || {}
   var muted = mutedMap || {}
   var due = []
@@ -544,6 +682,7 @@ function findDueReminders(contests, nowSec, leadMinutes, sentMap, mutedMap) {
   for (var i = 0; i < contests.length; i++) {
     var c = contests[i]
     if (!c || !c.id || muted[c.id]) continue
+    if (!contestMatchesReminderTags(c, tags)) continue
     var diff = c.startSec - nowSec
 
     // Live transition reminder (within first 5 minutes after start)

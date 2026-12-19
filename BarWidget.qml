@@ -18,12 +18,16 @@ BarWidget {
   property bool loading: false
   property string errorText: ""
   property string activeFilter: "ALL"
+  property string hostFilter: "all"
   property string timezone: "IST"
   property bool autoRefresh: true
   property int refreshMinutes: 30
   property bool remindersEnabled: true
   property var reminderLeadMinutes: [60, 15]
+  property var reminderTags: []
+  property bool tagDrawerOpen: false
   property var enabledPlatforms: ["CF", "AC", "CC", "LC"]
+  property var userOverrides: ({})
 
   property var contestsByPlatform: ({ CF: [], AC: [], CC: [], LC: [] })
   property var contests: []
@@ -44,15 +48,22 @@ BarWidget {
 
   function applySettings() {
     var s = root.settings || {}
-    if (s.timezone !== undefined) root.timezone = Model.safeTimezone(s.timezone)
-    if (typeof s.autoRefresh === "boolean") root.autoRefresh = s.autoRefresh
+    var ov = root.userOverrides || {}
+    if (!ov.timezone && s.timezone !== undefined) root.timezone = Model.safeTimezone(s.timezone)
+    if (!ov.autoRefresh && typeof s.autoRefresh === "boolean") root.autoRefresh = s.autoRefresh
     if (s.refreshMinutes !== undefined) {
       var rm = Math.floor(Number(s.refreshMinutes))
       root.refreshMinutes = isFinite(rm) ? Math.max(10, Math.min(360, rm)) : 30
     }
-    if (typeof s.remindersEnabled === "boolean") root.remindersEnabled = s.remindersEnabled
+    if (!ov.remindersEnabled && typeof s.remindersEnabled === "boolean") root.remindersEnabled = s.remindersEnabled
     if (Array.isArray(s.reminderLeadMinutes)) {
       root.reminderLeadMinutes = Model.normalizeLeadMinutes(s.reminderLeadMinutes)
+    }
+    if (!ov.reminderTags && Array.isArray(s.reminderTags)) {
+      root.reminderTags = Model.normalizeReminderTags(s.reminderTags)
+    }
+    if (!ov.hostFilter && s.hostFilter !== undefined) {
+      root.hostFilter = Model.safeHostFilter(s.hostFilter)
     }
     if (Array.isArray(s.platforms) && s.platforms.length > 0) {
       var valid = []
@@ -89,9 +100,28 @@ BarWidget {
     try { parsed = JSON.parse(rawText) } catch (e) { return }
     if (!parsed || typeof parsed !== "object") return
 
-    if (typeof parsed.timezone === "string") root.timezone = Model.safeTimezone(parsed.timezone)
-    if (typeof parsed.autoRefresh === "boolean") root.autoRefresh = parsed.autoRefresh
-    if (typeof parsed.remindersEnabled === "boolean") root.remindersEnabled = parsed.remindersEnabled
+    var ov = {}
+    if (typeof parsed.timezone === "string") {
+      root.timezone = Model.safeTimezone(parsed.timezone)
+      ov.timezone = true
+    }
+    if (typeof parsed.autoRefresh === "boolean") {
+      root.autoRefresh = parsed.autoRefresh
+      ov.autoRefresh = true
+    }
+    if (typeof parsed.remindersEnabled === "boolean") {
+      root.remindersEnabled = parsed.remindersEnabled
+      ov.remindersEnabled = true
+    }
+    if (typeof parsed.hostFilter === "string") {
+      root.hostFilter = Model.safeHostFilter(parsed.hostFilter)
+      ov.hostFilter = true
+    }
+    if (Array.isArray(parsed.reminderTags)) {
+      root.reminderTags = Model.normalizeReminderTags(parsed.reminderTags)
+      ov.reminderTags = true
+    }
+    root.userOverrides = ov
 
     var muted = {}
     if (parsed.mutedIds && typeof parsed.mutedIds === "object") {
@@ -122,10 +152,18 @@ BarWidget {
       timezone: root.timezone,
       autoRefresh: root.autoRefresh,
       remindersEnabled: root.remindersEnabled,
+      hostFilter: root.hostFilter,
+      reminderTags: root.reminderTags,
       mutedIds: root.mutedIds,
       sentReminders: root.sentReminders
     }
     stateFile.setText(JSON.stringify(payload, null, 2))
+  }
+
+  function markOverride(key) {
+    var ov = Object.assign({}, root.userOverrides)
+    ov[key] = true
+    root.userOverrides = ov
   }
 
   function openUrl(rawUrl) {
@@ -136,16 +174,41 @@ BarWidget {
 
   function cycleTimezone() {
     root.timezone = Model.nextTimezone(root.timezone)
+    root.markOverride("timezone")
+    root.savePersistedState()
+  }
+
+  function setHostFilter(mode) {
+    root.hostFilter = Model.safeHostFilter(mode)
+    root.markOverride("hostFilter")
     root.savePersistedState()
   }
 
   function toggleAutoRefresh() {
     root.autoRefresh = !root.autoRefresh
+    root.markOverride("autoRefresh")
     root.savePersistedState()
   }
 
   function toggleRemindersEnabled() {
     root.remindersEnabled = !root.remindersEnabled
+    root.markOverride("remindersEnabled")
+    root.savePersistedState()
+  }
+
+  function toggleReminderTag(tag) {
+    var cur = Array.isArray(root.reminderTags) ? root.reminderTags.slice() : []
+    var idx = cur.indexOf(tag)
+    if (idx !== -1) cur.splice(idx, 1)
+    else cur.push(tag)
+    root.reminderTags = Model.normalizeReminderTags(cur)
+    root.markOverride("reminderTags")
+    root.savePersistedState()
+  }
+
+  function clearReminderTags() {
+    root.reminderTags = []
+    root.markOverride("reminderTags")
     root.savePersistedState()
   }
 
@@ -171,7 +234,8 @@ BarWidget {
       root.nowSec,
       root.reminderLeadMinutes,
       root.sentReminders,
-      root.mutedIds
+      root.mutedIds,
+      root.reminderTags
     )
     if (due.length === 0) return
 
@@ -313,7 +377,7 @@ BarWidget {
     return header + "\n" + name + "\n" + timing + "\n" + strings.t("tooltip.hint")
   }
 
-  readonly property var filteredContests: {
+  readonly property var platformFilteredContests: {
     var f = root.activeFilter
     var list = root.contests
     if (!Array.isArray(list)) return []
@@ -323,6 +387,62 @@ BarWidget {
       if (list[i] && list[i].platform === f) out.push(list[i])
     }
     return out
+  }
+
+  readonly property var filteredContests: {
+    var base = root.platformFilteredContests
+    var hf = root.hostFilter
+    if (hf === "all") return base
+    var wantOfficial = hf === "official"
+    var out = []
+    for (var i = 0; i < base.length; i++) {
+      var isOff = base[i] && base[i].hostType === "official"
+      if (isOff === wantOfficial) out.push(base[i])
+    }
+    return out
+  }
+
+  // Segregated display list: when viewing "all" and both official and external exist,
+  // group under "Hosted by site" and "External / sponsored" section headers.
+  readonly property var displayItems: {
+    var list = root.filteredContests
+    if (!Array.isArray(list) || list.length === 0) return []
+    if (root.hostFilter !== "all") {
+      var flat = []
+      for (var k = 0; k < list.length; k++) flat.push({ kind: "contest", contest: list[k] })
+      return flat
+    }
+    var official = []
+    var external = []
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i]
+      if (!c) continue
+      if (c.hostType === "official") official.push(c)
+      else external.push(c)
+    }
+    var items = []
+    if (official.length > 0 && external.length > 0) {
+      items.push({ kind: "header", label: strings.t("section.official"), count: official.length, official: true })
+      for (var o = 0; o < official.length; o++) items.push({ kind: "contest", contest: official[o] })
+      items.push({ kind: "header", label: strings.t("section.external"), count: external.length, official: false })
+      for (var e = 0; e < external.length; e++) items.push({ kind: "contest", contest: external[e] })
+    } else {
+      for (var j = 0; j < list.length; j++) items.push({ kind: "contest", contest: list[j] })
+    }
+    return items
+  }
+
+  function countForHost(mode) {
+    var list = root.platformFilteredContests
+    if (!Array.isArray(list)) return 0
+    if (mode === "all") return list.length
+    var wantOfficial = mode === "official"
+    var n = 0
+    for (var i = 0; i < list.length; i++) {
+      var isOff = list[i] && list[i].hostType === "official"
+      if (isOff === wantOfficial) n++
+    }
+    return n
   }
 
   function countForPlatform(code) {
@@ -526,8 +646,8 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(430))
-    contentHeight: popup.fittedContentHeight(contentColumn.implicitHeight, Style.space(560))
+    contentWidth: popup.fittedContentWidth(Style.space(436))
+    contentHeight: popup.fittedContentHeight(contentColumn.implicitHeight, Style.space(620))
 
     Column {
       id: contentColumn
@@ -691,6 +811,61 @@ BarWidget {
         }
       }
 
+      // Host segregation tabs (All / Official site-hosted / External & sponsored)
+      Row {
+        width: parent.width
+        spacing: Style.space(6)
+
+        Repeater {
+          model: [
+            { mode: "all", labelKey: "filter.all" },
+            { mode: "official", labelKey: "filter.official" },
+            { mode: "external", labelKey: "filter.external" }
+          ]
+
+          delegate: BorderSurface {
+            id: hostChip
+            required property var modelData
+            readonly property bool selected: root.hostFilter === modelData.mode
+            readonly property int count: root.countForHost(modelData.mode)
+
+            width: hostChipText.implicitWidth + Style.space(14)
+            height: Style.space(22)
+            radius: Style.cornerRadius
+            color: selected
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.2)
+              : (hostMouse.containsMouse
+                ? Style.hoverFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.04))
+            borderSpec: selected
+              ? Border.controlSpec("normal", Commons.Color.accent, Commons.Color.accent)
+              : Border.controlSpec("normal", Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.1), Commons.Color.accent)
+
+            Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+
+            PlainText {
+              id: hostChipText
+              anchors.centerIn: parent
+              text: strings.t(hostChip.modelData.labelKey) + " " + Commons.I18n.formatNumber(hostChip.count)
+              color: hostChip.selected
+                ? Commons.Color.popups.text
+                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.72)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption - 1
+              font.bold: hostChip.selected
+            }
+
+            MouseArea {
+              id: hostMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.setHostFilter(hostChip.modelData.mode)
+            }
+          }
+        }
+      }
+
       // Subtle divider
       Rectangle {
         width: parent.width
@@ -737,12 +912,12 @@ BarWidget {
         }
       }
 
-      // Scrollable contest list
+      // Scrollable contest list (segregated into Hosted by site vs External / sponsored)
       Flickable {
         id: listFlick
         visible: root.filteredContests.length > 0
         width: parent.width
-        height: Math.min(listColumn.implicitHeight, Style.space(380))
+        height: Math.min(listColumn.implicitHeight, root.tagDrawerOpen ? Style.space(285) : Style.space(365))
         contentWidth: width
         contentHeight: listColumn.implicitHeight
         clip: true
@@ -758,211 +933,392 @@ BarWidget {
           spacing: Style.space(7)
 
           Repeater {
-            model: root.filteredContests
+            model: root.displayItems
 
-            delegate: BorderSurface {
-              id: card
+            delegate: Item {
+              id: rowDelegate
               required property var modelData
-              readonly property bool liveNow: modelData.startSec <= root.nowSec && modelData.endSec > root.nowSec
-              readonly property bool soonNow: !liveNow && (modelData.startSec - root.nowSec) > 0 && (modelData.startSec - root.nowSec) <= 3600
-              readonly property bool muted: root.mutedIds[modelData.id] === true
-              readonly property color platColor: root.platformAccentColor(modelData.platform)
+              readonly property bool isHeader: modelData.kind === "header"
+              readonly property var contest: isHeader ? null : modelData.contest
 
               width: listColumn.width
-              height: cardCol.implicitHeight + Style.space(16)
-              radius: Style.cornerRadius
-              color: cardMouse.containsMouse
-                ? Style.hoverFillFor(Commons.Color.popups.text, platColor)
-                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.05)
-              borderSpec: liveNow
-                ? Border.controlSpec("hover-cursor", Commons.Color.urgent, Commons.Color.urgent)
-                : (cardMouse.containsMouse
-                  ? Border.controlSpec("hover-cursor", platColor, platColor)
-                  : Border.controlSpec("normal", Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.14), platColor))
+              height: isHeader ? headerSection.implicitHeight : card.height
 
-              Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+              // Section header ("Hosted by site" / "External / sponsored")
+              Item {
+                id: headerSection
+                visible: rowDelegate.isHeader
+                width: parent.width
+                implicitHeight: Style.space(20)
 
-              MouseArea {
-                id: cardMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.openUrl(card.modelData.url)
+                PlainText {
+                  anchors.left: parent.left
+                  anchors.bottom: parent.bottom
+                  anchors.bottomMargin: Style.space(1)
+                  text: rowDelegate.isHeader
+                    ? (rowDelegate.modelData.label + " · " + Commons.I18n.formatNumber(rowDelegate.modelData.count))
+                    : ""
+                  color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.58)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption - 1
+                  font.bold: true
+                }
               }
 
-              Column {
-                id: cardCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(10)
-                spacing: Style.space(5)
+              // Contest card
+              BorderSurface {
+                id: card
+                visible: !rowDelegate.isHeader
+                readonly property var cData: rowDelegate.contest || ({})
+                readonly property bool liveNow: !!rowDelegate.contest && cData.startSec <= root.nowSec && cData.endSec > root.nowSec
+                readonly property bool soonNow: !!rowDelegate.contest && !liveNow && (cData.startSec - root.nowSec) > 0 && (cData.startSec - root.nowSec) <= 3600
+                readonly property bool muted: !!rowDelegate.contest && root.mutedIds[cData.id] === true
+                readonly property bool matchesTags: !!rowDelegate.contest && Model.contestMatchesReminderTags(cData, root.reminderTags)
+                readonly property bool willAlert: root.remindersEnabled && !muted && matchesTags
+                readonly property bool isExternal: !!rowDelegate.contest && cData.hostType !== "official"
+                readonly property color platColor: root.platformAccentColor(cData.platform || "")
 
-                // Top meta row: platform badge, category badge, countdown/status, bell
-                Item {
-                  width: parent.width
-                  height: Style.space(20)
+                width: parent.width
+                height: cardCol.implicitHeight + Style.space(16)
+                radius: Style.cornerRadius
+                color: cardMouse.containsMouse
+                  ? Style.hoverFillFor(Commons.Color.popups.text, platColor)
+                  : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, isExternal ? 0.035 : 0.055)
+                borderSpec: liveNow
+                  ? Border.controlSpec("hover-cursor", Commons.Color.urgent, Commons.Color.urgent)
+                  : (cardMouse.containsMouse
+                    ? Border.controlSpec("hover-cursor", platColor, platColor)
+                    : Border.controlSpec("normal", Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, isExternal ? 0.1 : 0.15), platColor))
 
-                  Row {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(6)
+                Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
 
-                    // Platform badge
-                    Rectangle {
-                      width: platBadgeText.implicitWidth + Style.space(10)
-                      height: Style.space(18)
-                      radius: Math.max(3, Style.cornerRadius * 0.6)
-                      color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.22)
-                      border.width: 1
-                      border.color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.55)
+                MouseArea {
+                  id: cardMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: if (rowDelegate.contest) root.openUrl(card.cData.url)
+                }
 
-                      PlainText {
-                        id: platBadgeText
-                        anchors.centerIn: parent
-                        text: card.modelData.platform
-                        color: Commons.Color.popups.text
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption - 1
-                        font.bold: true
-                      }
-                    }
+                Column {
+                  id: cardCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.leftMargin: Style.space(10)
+                  anchors.rightMargin: Style.space(10)
+                  spacing: Style.space(5)
 
-                    // Category badge (Div. 3, Beginner, Regular, Starters, Weekly, etc.)
-                    Rectangle {
-                      width: catBadgeText.implicitWidth + Style.space(10)
-                      height: Style.space(18)
-                      radius: Math.max(3, Style.cornerRadius * 0.6)
-                      color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.1)
+                  // Top meta row: platform badge, category badge, external badge, countdown/status, bell
+                  Item {
+                    width: parent.width
+                    height: Style.space(20)
 
-                      PlainText {
-                        id: catBadgeText
-                        anchors.centerIn: parent
-                        text: card.modelData.category
-                        color: Commons.Color.popups.text
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption - 1
-                        font.bold: true
-                      }
-                    }
-
-                    // Live / Soon badge
-                    Rectangle {
-                      visible: card.liveNow || card.soonNow
-                      width: statusBadgeText.implicitWidth + Style.space(10)
-                      height: Style.space(18)
-                      radius: Math.max(3, Style.cornerRadius * 0.6)
-                      color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.24)
-                      border.width: 1
-                      border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.65)
-
-                      PlainText {
-                        id: statusBadgeText
-                        anchors.centerIn: parent
-                        text: card.liveNow ? strings.t("badge.live") : strings.t("badge.soon")
-                        color: Commons.Color.popups.text
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption - 1
-                        font.bold: true
-                      }
-                    }
-                  }
-
-                  Row {
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(6)
-
-                    PlainText {
+                    Row {
+                      anchors.left: parent.left
                       anchors.verticalCenter: parent.verticalCenter
-                      text: root.countdownLabel(card.modelData)
-                      color: (card.liveNow || card.soonNow) ? Commons.Color.popups.text : Commons.Color.accent
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      font.bold: true
-                    }
+                      spacing: Style.space(5)
 
-                    // Per-contest reminder toggle button
-                    Item {
-                      width: Style.space(20)
-                      height: Style.space(20)
-                      anchors.verticalCenter: parent.verticalCenter
+                      // Platform badge
+                      Rectangle {
+                        width: platBadgeText.implicitWidth + Style.space(10)
+                        height: Style.space(18)
+                        radius: Math.max(3, Style.cornerRadius * 0.6)
+                        color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.22)
+                        border.width: 1
+                        border.color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.55)
 
-                      PlainText {
-                        anchors.centerIn: parent
-                        text: (root.remindersEnabled && !card.muted) ? "󰂞" : "󰂜"
-                        color: (root.remindersEnabled && !card.muted)
-                          ? Commons.Color.accent
-                          : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.45)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
+                        PlainText {
+                          id: platBadgeText
+                          anchors.centerIn: parent
+                          text: card.cData.platform || ""
+                          color: Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 1
+                          font.bold: true
+                        }
                       }
 
-                      MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: function(mouse) {
-                          mouse.accepted = true
-                          root.toggleContestMute(card.modelData.id)
+                      // Category badge (Div. 3, Beginner, Regular, Starters, Weekly, etc.)
+                      Rectangle {
+                        width: catBadgeText.implicitWidth + Style.space(10)
+                        height: Style.space(18)
+                        radius: Math.max(3, Style.cornerRadius * 0.6)
+                        color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.1)
+
+                        PlainText {
+                          id: catBadgeText
+                          anchors.centerIn: parent
+                          text: card.cData.category || ""
+                          color: Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 1
+                          font.bold: true
+                        }
+                      }
+
+                      // External / sponsored indicator
+                      Rectangle {
+                        visible: card.isExternal
+                        width: extBadgeText.implicitWidth + Style.space(8)
+                        height: Style.space(18)
+                        radius: Math.max(3, Style.cornerRadius * 0.6)
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.24)
+
+                        PlainText {
+                          id: extBadgeText
+                          anchors.centerIn: parent
+                          text: strings.t("badge.external")
+                          color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.72)
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 2
+                        }
+                      }
+
+                      // Live / Soon badge
+                      Rectangle {
+                        visible: card.liveNow || card.soonNow
+                        width: statusBadgeText.implicitWidth + Style.space(10)
+                        height: Style.space(18)
+                        radius: Math.max(3, Style.cornerRadius * 0.6)
+                        color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.24)
+                        border.width: 1
+                        border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.65)
+
+                        PlainText {
+                          id: statusBadgeText
+                          anchors.centerIn: parent
+                          text: card.liveNow ? strings.t("badge.live") : strings.t("badge.soon")
+                          color: Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 1
+                          font.bold: true
+                        }
+                      }
+                    }
+
+                    Row {
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      spacing: Style.space(6)
+
+                      PlainText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: rowDelegate.contest ? root.countdownLabel(card.cData) : ""
+                        color: (card.liveNow || card.soonNow) ? Commons.Color.popups.text : Commons.Color.accent
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+
+                      // Per-contest reminder toggle button (lit only when reminders ON, unmuted, and tag matches)
+                      Item {
+                        width: Style.space(20)
+                        height: Style.space(20)
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        PlainText {
+                          anchors.centerIn: parent
+                          text: card.willAlert ? "󰂞" : "󰂜"
+                          color: card.willAlert
+                            ? Commons.Color.accent
+                            : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, card.matchesTags ? 0.45 : 0.24)
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.body
+                        }
+
+                        MouseArea {
+                          anchors.fill: parent
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: function(mouse) {
+                            mouse.accepted = true
+                            if (rowDelegate.contest) root.toggleContestMute(card.cData.id)
+                          }
                         }
                       }
                     }
                   }
-                }
 
-                // Contest title
-                PlainText {
-                  width: parent.width
-                  text: card.modelData.name
-                  color: Commons.Color.popups.text
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                  wrapMode: Text.WordWrap
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                }
-
-                // Bottom row: time in IST/Local/UTC + duration + Register CTA
-                Item {
-                  width: parent.width
-                  height: Style.space(20)
-
+                  // Contest title
                   PlainText {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - ctaPill.width - Style.space(8)
-                    text: Model.formatStartTime(card.modelData.startSec, root.timezone)
-                      + " · " + Model.formatDuration(card.modelData.durationSec)
-                    color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.7)
+                    width: parent.width
+                    text: card.cData.name || ""
+                    color: Commons.Color.popups.text
                     font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                   }
 
-                  Rectangle {
-                    id: ctaPill
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: ctaText.implicitWidth + Style.space(12)
+                  // Bottom row: time in IST/Local/UTC + duration + Register CTA
+                  Item {
+                    width: parent.width
                     height: Style.space(20)
-                    radius: Math.max(3, Style.cornerRadius * 0.6)
-                    color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.18)
 
                     PlainText {
-                      id: ctaText
-                      anchors.centerIn: parent
-                      text: (card.liveNow ? strings.t("action.open") : strings.t("action.register")) + " 󰏌"
-                      color: Commons.Color.popups.text
+                      anchors.left: parent.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: parent.width - ctaPill.width - Style.space(8)
+                      text: rowDelegate.contest
+                        ? (Model.formatStartTime(card.cData.startSec, root.timezone)
+                          + " · " + Model.formatDuration(card.cData.durationSec))
+                        : ""
+                      color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.7)
                       font.family: Style.font.family
-                      font.pixelSize: Style.font.caption - 1
-                      font.bold: true
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
+
+                    Rectangle {
+                      id: ctaPill
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: ctaText.implicitWidth + Style.space(12)
+                      height: Style.space(20)
+                      radius: Math.max(3, Style.cornerRadius * 0.6)
+                      color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.18)
+
+                      PlainText {
+                        id: ctaText
+                        anchors.centerIn: parent
+                        text: (card.liveNow ? strings.t("action.open") : strings.t("action.register")) + " 󰏌"
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption - 1
+                        font.bold: true
+                      }
                     }
                   }
                 }
               }
             }
+          }
+        }
+      }
+
+      // Collapsible reminder tag filter drawer
+      BorderSurface {
+        visible: root.tagDrawerOpen
+        width: parent.width
+        height: tagCol.implicitHeight + Style.space(14)
+        radius: Style.cornerRadius
+        color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.045)
+        borderSpec: Border.controlSpec("normal", Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35), Commons.Color.accent)
+
+        Column {
+          id: tagCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.leftMargin: Style.space(10)
+          anchors.rightMargin: Style.space(10)
+          spacing: Style.space(6)
+
+          Item {
+            width: parent.width
+            height: Style.space(18)
+
+            PlainText {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              text: strings.t("tags.title")
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+
+            BorderSurface {
+              visible: root.reminderTags.length > 0
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              width: clearTagLbl.implicitWidth + Style.space(10)
+              height: Style.space(18)
+              radius: Style.cornerRadius
+              color: clearTagMouse.containsMouse
+                ? Style.hoverFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.1)
+              borderSpec: Border.none()
+
+              PlainText {
+                id: clearTagLbl
+                anchors.centerIn: parent
+                text: strings.t("tags.clear")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption - 2
+              }
+
+              MouseArea {
+                id: clearTagMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.clearReminderTags()
+              }
+            }
+          }
+
+          Flow {
+            width: parent.width
+            spacing: Style.space(5)
+
+            Repeater {
+              model: Model.REMINDER_TAGS
+
+              delegate: BorderSurface {
+                id: tagChip
+                required property string modelData
+                readonly property bool picked: root.reminderTags.indexOf(modelData) !== -1
+
+                width: tagChipLbl.implicitWidth + Style.space(12)
+                height: Style.space(20)
+                radius: Math.max(3, Style.cornerRadius * 0.7)
+                color: picked
+                  ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.25)
+                  : (tagChipMouse.containsMouse
+                    ? Style.hoverFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                    : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.06))
+                borderSpec: picked
+                  ? Border.controlSpec("hover-cursor", Commons.Color.accent, Commons.Color.accent)
+                  : Border.none()
+
+                PlainText {
+                  id: tagChipLbl
+                  anchors.centerIn: parent
+                  text: tagChip.modelData
+                  color: tagChip.picked
+                    ? Commons.Color.popups.text
+                    : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.75)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption - 2
+                  font.bold: tagChip.picked
+                }
+
+                MouseArea {
+                  id: tagChipMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleReminderTag(tagChip.modelData)
+                }
+              }
+            }
+          }
+
+          PlainText {
+            width: parent.width
+            text: root.reminderTags.length === 0
+              ? strings.t("tags.hint.all")
+              : strings.t("tags.hint.filtered").arg(root.reminderTags.join(", "))
+            color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.58)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption - 2
+            wrapMode: Text.WordWrap
           }
         }
       }
@@ -1040,6 +1396,40 @@ BarWidget {
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: root.toggleRemindersEnabled()
+            }
+          }
+
+          BorderSurface {
+            width: tagsBtnLbl.implicitWidth + Style.space(10)
+            height: Style.space(20)
+            radius: Style.cornerRadius
+            color: root.tagDrawerOpen || root.reminderTags.length > 0
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
+              : (tagsBtnMouse.containsMouse
+                ? Style.hoverFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08))
+            borderSpec: root.tagDrawerOpen || root.reminderTags.length > 0
+              ? Border.controlSpec("normal", Commons.Color.accent, Commons.Color.accent)
+              : Border.none()
+
+            PlainText {
+              id: tagsBtnLbl
+              anchors.centerIn: parent
+              text: root.reminderTags.length > 0
+                ? strings.t("tags.button.count").arg(Commons.I18n.formatNumber(root.reminderTags.length))
+                : strings.t("tags.button")
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption - 1
+              font.bold: root.reminderTags.length > 0
+            }
+
+            MouseArea {
+              id: tagsBtnMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.tagDrawerOpen = !root.tagDrawerOpen
             }
           }
 

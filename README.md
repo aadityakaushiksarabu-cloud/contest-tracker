@@ -15,7 +15,8 @@ An Omarchy shell bar widget that tracks upcoming competitive programming contest
 - **Live IST countdown** in the bar and popup (toggle between **IST**, **Local**, and **UTC** right from the header).
 - **Smart bar pill:** shows the soonest short live contest (`LIVE`, ≤ 6h) or the next upcoming contest countdown so multi-week online challenges do not keep the bar stuck on `LIVE`.
 - **Click-to-register:** clicking any contest card or its **Register ↗** button opens the official registration page directly in your browser (using an explicit `https://` host allowlist).
-- **Desktop reminders:** notifies before contests start (default: `60m`, `15m`, and live start) via `omarchy-notification-send` with a clickable **Register / Open** action. Mute individual contests with the bell icon or toggle all alerts from the footer.
+- **Official vs External segregation:** separates site-hosted official contests (`Official` — Codeforces Rounds, Educational, Global, Hello/Good Bye, AtCoder ABC/ARC/AGC/AHC, CodeChef Starters/Cook-Off/Lunchtime/DSA, LeetCode Weekly/Biweekly) from externally hosted, online-mirror, or company-sponsored contests (`External` — ICPC mirrors, Huawei challenges, Pinely/CodeTON, sponsored AtCoder rounds, college chapters). Filter with **All / Official / External** or view both under clearly labeled sections.
+- **Tag-filtered reminders:** notifies before contests start (default: `60m`, `15m`, and live start) via `omarchy-notification-send` with a clickable **Register / Open** action. Open **Tags** in the footer to alert **only** for chosen categories (e.g. only `Div. 2` or only `Beginner` — combined rounds like `Div. 1+2` match both `Div. 1` and `Div. 2`). Mute individual contests with the bell icon or toggle all alerts from the footer.
 - **Theme & i18n friendly:** uses Omarchy's `PopupCard`, `WidgetButton`, `BorderSurface`, `Style` tokens, and `i18n/en.json` translation catalog.
 
 ## Controls
@@ -28,6 +29,8 @@ An Omarchy shell bar widget that tracks upcoming competitive programming contest
 | Click contest card / `Register ↗` | Open the official registration/contest page |
 | Click bell icon on a contest | Mute / unmute reminders for that contest |
 | Click `IST` / `Local` / `UTC` | Cycle display timezone |
+| Click `All` / `Official` / `External` | Filter between site-hosted and external/sponsored contests |
+| Click `Tags` | Open the reminder tag picker (alert only for selected tags) |
 | Click `Auto` | Enable / disable periodic background refreshes |
 | Click `Alerts` | Enable / disable desktop reminder notifications |
 | Click `CSES ↗` | Open `https://cses.fi/contests` |
@@ -82,6 +85,8 @@ Add options under the widget entry in `~/.config/omarchy/shell.json`:
   "refreshMinutes": 30,
   "remindersEnabled": true,
   "reminderLeadMinutes": [60, 15],
+  "reminderTags": ["Div. 2", "Beginner"],
+  "hostFilter": "all",
   "platforms": ["CF", "AC", "CC", "LC"]
 }
 ```
