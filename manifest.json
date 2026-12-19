@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "id": "aaditya.contests",
+  "name": "CP Contests",
+  "version": "1.0.0",
+  "author": "Aaditya Kaushik Sarabu",
+  "license": "MIT",
+  "description": "Upcoming competitive programming contests from Codeforces, AtCoder, CodeChef, and LeetCode (plus CSES quick link) with categories, IST countdowns, reminders, and one-click registration.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "CP Contests",
+    "description": "Upcoming Codeforces, AtCoder, CodeChef, and LeetCode contests with countdowns and reminders",
+    "category": "Productivity",
+    "aliases": [
+      "contests",
+      "codeforces",
+      "atcoder",
+      "codechef",
+      "leetcode",
+      "cses",
+      "competitive programming"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "timezone": "IST",
+      "autoRefresh": true,
+      "refreshMinutes": 30,
+      "remindersEnabled": true,
+      "reminderLeadMinutes": [60, 15],
+      "platforms": ["CF", "AC", "CC", "LC"]
+    },
+    "schema": [
+      {
+        "key": "timezone",
+        "type": "string",
+        "label": "Display timezone (IST, local, or UTC)",
+        "defaultValue": "IST"
+      },
+      {
+        "key": "autoRefresh",
+        "type": "boolean",
+        "label": "Automatically refresh upcoming contests in the background",
+        "defaultValue": true
+      },
+      {
+        "key": "refreshMinutes",
+        "type": "number",
+        "label": "Auto-refresh interval in minutes (minimum 10)",
+        "defaultValue": 30
+      },
+      {
+        "key": "remindersEnabled",
+        "type": "boolean",
+        "label": "Send desktop reminders before contests start",
+        "defaultValue": true
+      },
+      {
+        "key": "reminderLeadMinutes",
+        "type": "array",
+        "label": "Reminder lead times in minutes (e.g. [60, 15])",
+        "defaultValue": [60, 15]
+      },
+      {
+        "key": "platforms",
+        "type": "array",
+        "label": "Enabled platforms (CF, AC, CC, LC)",
+        "defaultValue": ["CF", "AC", "CC", "LC"]
+      }
+    ]
+  }
+}
