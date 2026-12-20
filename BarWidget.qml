@@ -98,10 +98,10 @@ BarWidget {
   }
 
   function loadPersistedState(rawText) {
-    if (!rawText) return
+    if (!rawText || typeof rawText !== "string" || rawText.length > Model.MAX_STATE_BYTES) return
     var parsed
     try { parsed = JSON.parse(rawText) } catch (e) { return }
-    if (!parsed || typeof parsed !== "object") return
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
 
     var ov = {}
     if (typeof parsed.timezone === "string") {
@@ -169,7 +169,9 @@ BarWidget {
       mutedIds: root.mutedIds,
       sentReminders: root.sentReminders
     }
-    stateFile.setText(JSON.stringify(payload, null, 2))
+    var serialized = JSON.stringify(payload, null, 2)
+    if (serialized.length > Model.MAX_STATE_BYTES) return
+    stateFile.setText(serialized)
   }
 
   function markOverride(key) {
@@ -598,6 +600,7 @@ BarWidget {
 
   Component.onCompleted: {
     applySettings()
+    if (root.statePath) stateReadProc.running = true
   }
 
   Translations {
@@ -605,21 +608,33 @@ BarWidget {
     directory: Qt.resolvedUrl("i18n")
   }
 
+  // Bounded read of persisted state (at most MAX_STATE_BYTES + 1 byte ever enters memory).
+  // Oversized or malformed state files are ignored safely instead of stalling startup.
+  Process {
+    id: stateReadProc
+    command: ["head", "-c", String(Model.MAX_STATE_BYTES + 1), "--", root.statePath]
+    stdout: StdioCollector {
+      id: stateReadOut
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      if (exitCode === 0 && !root.stateLoaded) {
+        var raw = stateReadOut.text || ""
+        if (raw.length > 0 && raw.length <= Model.MAX_STATE_BYTES) {
+          root.loadPersistedState(raw)
+          root.applySettings()
+        }
+      }
+      root.stateLoaded = true
+    }
+  }
+
+  // Writer handle only (preload disabled so startup never loads an unbounded file).
   FileView {
     id: stateFile
     path: root.statePath
-    preload: true
+    preload: false
     printErrors: false
-    onLoaded: {
-      if (!root.stateLoaded) {
-        root.loadPersistedState(stateFile.text())
-        root.applySettings()
-        root.stateLoaded = true
-      }
-    }
-    onLoadFailed: {
-      root.stateLoaded = true
-    }
   }
 
   // Delay initial network fetch slightly so shell startup stays crisp.
@@ -682,7 +697,7 @@ BarWidget {
       "--proto", "=https", "--tlsv1.2",
       "--connect-timeout", "8",
       "--max-time", "12",
-      "--max-filesize", "2097152",
+      "--max-filesize", String(Model.MAX_ATCODER_BYTES),
       "-A", "omarchy-contests/1.0",
       Model.ENDPOINTS.AC
     ]

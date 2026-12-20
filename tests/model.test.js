@@ -334,4 +334,18 @@ const genSkipReg = M.findDueReminders(
 );
 assert.strictEqual(genSkipReg.length, 0);
 
+// 13. Regression: malformed AtCoder HTML with missing terminators completes quickly (linear time)
+const t0 = Date.now();
+const badAc1 = '<div id="contest-table-upcoming"><tbody>' + "<tr><td><a>".repeat(20000);
+assert.strictEqual(M.parseAtCoder(badAc1, now).length, 0);
+const badAc2 = '<div id="contest-table-upcoming"><tbody><tr>' + "<td>x".repeat(40000) + "</tr></tbody>";
+assert.strictEqual(M.parseAtCoder(badAc2, now).length, 0);
+const badAc3 = "x".repeat(600000); // > 512 KB cap
+assert.strictEqual(M.parseAtCoder(badAc3, now).length, 0);
+const elapsedMs = Date.now() - t0;
+assert.ok(elapsedMs < 200, `parseAtCoder malformed input took too long: ${elapsedMs}ms`);
+
+// 14. Regression: state-file cap constant exists and is sensible
+assert.strictEqual(M.MAX_STATE_BYTES, 65536);
+
 console.log("ALL MODEL TESTS PASSED");

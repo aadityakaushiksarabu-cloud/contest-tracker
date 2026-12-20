@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "aaditya.contests",
   "name": "CP Contests",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Aaditya Kaushik Sarabu",
   "license": "MIT",
   "description": "Upcoming competitive programming contests from Codeforces, AtCoder, CodeChef, and LeetCode (plus CSES quick link), with a Registered section (30m & 5m reminders), Official vs External split, IST countdowns, and tag-filtered alerts.",

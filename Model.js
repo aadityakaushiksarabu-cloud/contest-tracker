@@ -3,6 +3,11 @@
 var MAX_CONTESTS = 40
 var MAX_TEXT_LEN = 140
 var MAX_URL_LEN = 300
+var MAX_STATE_BYTES = 65536       // 64 KB cap on local state file
+var MAX_ATCODER_BYTES = 524288    // 512 KB cap on AtCoder HTML
+var MAX_TBODY_LEN = 262144        // 256 KB cap on a single table body
+var MAX_ROW_LEN = 8192            // 8 KB cap on a single table row
+var MAX_TABLE_ROWS = 40
 var MIN_VALID_EPOCH = 1577836800  // 2020-01-01T00:00:00Z
 var MAX_VALID_EPOCH = 2524608000  // 2050-01-01T00:00:00Z
 var MAX_DURATION_SEC = 86400 * 60 // 60 days
@@ -392,26 +397,92 @@ function parseDurationHHMM(raw) {
   return Number(m[1]) * 3600 + Number(m[2]) * 60
 }
 
-function parseAtCoderTable(htmlText, tableId, nowSec, forceLive) {
-  var tableRe = new RegExp('id="' + tableId + '"[\\s\\S]*?<tbody>([\\s\\S]*?)<\\/tbody>', "i")
-  var tm = tableRe.exec(htmlText)
-  if (!tm) return []
-  var tbody = tm[1]
-  var rows = tbody.match(/<tr[\s\S]*?<\/tr>/gi) || []
-  var out = []
-  for (var i = 0; i < rows.length && out.length < 20; i++) {
-    var row = rows[i]
-    var timeM = /<time[^>]*>([^<]+)<\/time>/i.exec(row)
-    var linkM = /<a[^>]*href="\/contests\/([A-Za-z0-9_-]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(row)
-    if (!timeM || !linkM) continue
+// Strict linear-time (indexOf-based) HTML tag extraction — avoids regex backtracking
+// on malformed responses with missing closing tags.
+function extractTagSlice(src, lower, fromIdx, openPrefix, closeTag, maxLen) {
+  var openStart = lower.indexOf(openPrefix, fromIdx)
+  if (openStart === -1) return null
+  var openEnd = lower.indexOf(">", openStart + openPrefix.length)
+  if (openEnd === -1) return null
+  var contentStart = openEnd + 1
+  var closeStart = lower.indexOf(closeTag, contentStart)
+  if (closeStart === -1) return null
+  if (maxLen > 0 && (closeStart - contentStart) > maxLen) {
+    return { skipped: true, nextIdx: closeStart + closeTag.length, content: "" }
+  }
+  return {
+    skipped: false,
+    nextIdx: closeStart + closeTag.length,
+    content: src.slice(contentStart, closeStart)
+  }
+}
 
-    var startSec = parseOffsetTimestamp(timeM[1])
-    var slug = linkM[1]
-    var title = cleanDisplayText(linkM[2], MAX_TEXT_LEN)
+function extractCells(row, maxCells) {
+  var lower = row.toLowerCase()
+  var cells = []
+  var pos = 0
+  while (cells.length < maxCells) {
+    var td = extractTagSlice(row, lower, pos, "<td", "</td>", MAX_ROW_LEN)
+    if (!td) break
+    cells.push(td.skipped ? "" : td.content)
+    pos = td.nextIdx
+  }
+  return cells
+}
+
+function parseAtCoderTable(htmlText, htmlLower, tableId, nowSec, forceLive) {
+  var needle = 'id="' + tableId.toLowerCase() + '"'
+  var idIdx = htmlLower.indexOf(needle)
+  if (idIdx === -1) return []
+  var tbody = extractTagSlice(htmlText, htmlLower, idIdx, "<tbody", "</tbody>", MAX_TBODY_LEN)
+  if (!tbody || tbody.skipped || !tbody.content) return []
+
+  var body = tbody.content
+  var bodyLower = body.toLowerCase()
+  var out = []
+  var pos = 0
+  var seenRows = 0
+
+  while (seenRows < MAX_TABLE_ROWS && out.length < 20) {
+    var tr = extractTagSlice(body, bodyLower, pos, "<tr", "</tr>", MAX_ROW_LEN)
+    if (!tr) break
+    pos = tr.nextIdx
+    seenRows++
+    if (tr.skipped || !tr.content) continue
+
+    var row = tr.content
+    var rowLower = row.toLowerCase()
+
+    var timeTag = extractTagSlice(row, rowLower, 0, "<time", "</time>", 64)
+    if (!timeTag || timeTag.skipped || !timeTag.content) continue
+    var startSec = parseOffsetTimestamp(cleanDisplayText(timeTag.content, 48))
+
+    var slug = ""
+    var titleRaw = ""
+    var linkPos = 0
+    for (var li = 0; li < 6; li++) {
+      var aOpen = rowLower.indexOf("<a", linkPos)
+      if (aOpen === -1) break
+      var aEnd = rowLower.indexOf(">", aOpen + 2)
+      if (aEnd === -1) break
+      var aClose = rowLower.indexOf("</a>", aEnd + 1)
+      if (aClose === -1) break
+      var attrs = row.slice(aOpen, aEnd + 1)
+      var hrefM = /href=["']\/contests\/([A-Za-z0-9_-]{1,64})["']/i.exec(attrs)
+      if (hrefM) {
+        slug = hrefM[1]
+        titleRaw = row.slice(aEnd + 1, aClose)
+        break
+      }
+      linkPos = aClose + 4
+    }
+    if (!slug || !titleRaw) continue
+
+    var title = cleanDisplayText(titleRaw, MAX_TEXT_LEN)
     // Fix AtCoder's occasional missing space before "AtCoder" inside sponsor parens
     title = title.replace(/([a-z])(AtCoder )/g, "$1 $2")
 
-    var tds = row.match(/<td[^>]*>[\s\S]*?<\/td>/gi) || []
+    var tds = extractCells(row, 6)
     var durRaw = tds.length >= 3 ? cleanDisplayText(tds[2], 16) : ""
     var rangeRaw = tds.length >= 4 ? cleanDisplayText(tds[3], 24) : ""
     var durSec = parseDurationHHMM(durRaw)
@@ -428,10 +499,11 @@ function parseAtCoderTable(htmlText, tableId, nowSec, forceLive) {
 }
 
 function parseAtCoder(htmlText, nowSec) {
-  if (!htmlText || htmlText.length > 2 * 1024 * 1024) return []
+  if (!htmlText || typeof htmlText !== "string" || htmlText.length > MAX_ATCODER_BYTES) return []
   var now = isFinite(nowSec) ? nowSec : Math.floor(Date.now() / 1000)
-  var active = parseAtCoderTable(htmlText, "contest-table-action", now, true)
-  var upcoming = parseAtCoderTable(htmlText, "contest-table-upcoming", now, false)
+  var htmlLower = htmlText.toLowerCase()
+  var active = parseAtCoderTable(htmlText, htmlLower, "contest-table-action", now, true)
+  var upcoming = parseAtCoderTable(htmlText, htmlLower, "contest-table-upcoming", now, false)
   return active.concat(upcoming)
 }
 
