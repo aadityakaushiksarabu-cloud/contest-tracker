@@ -54,6 +54,7 @@ var SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 var SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 var IST_OFFSET_SEC = 19800 // +05:30
+var REGISTERED_LEADS = [30, 5] // minutes before start for registered contests
 
 function stripControlChars(str) {
   return String(str || "").replace(/[\u0000-\u001F\u007F]/g, " ")
@@ -671,17 +672,19 @@ function normalizeLeadMinutes(arr) {
 
 // Determines which reminders should fire right now without repeating already-sent ones.
 // If reminderTags is non-empty, only contests matching at least one tag trigger alerts.
-function findDueReminders(contests, nowSec, leadMinutes, sentMap, mutedMap, reminderTags) {
+// Registered contests are skipped here because they use exact 30m & 5m reminders.
+function findDueReminders(contests, nowSec, leadMinutes, sentMap, mutedMap, reminderTags, registeredMap) {
   if (!Array.isArray(contests) || contests.length === 0) return []
   var leads = normalizeLeadMinutes(leadMinutes)
   var tags = normalizeReminderTags(reminderTags)
   var sent = sentMap || {}
   var muted = mutedMap || {}
+  var reg = registeredMap || {}
   var due = []
 
   for (var i = 0; i < contests.length; i++) {
     var c = contests[i]
-    if (!c || !c.id || muted[c.id]) continue
+    if (!c || !c.id || muted[c.id] || reg[c.id]) continue
     if (!contestMatchesReminderTags(c, tags)) continue
     var diff = c.startSec - nowSec
 
@@ -707,6 +710,80 @@ function findDueReminders(contests, nowSec, leadMinutes, sentMap, mutedMap, remi
     }
     if (matchedLead > 0) {
       var key = c.id + "@" + matchedLead
+      if (!sent[key]) {
+        due.push({ key: key, contest: c, leadMin: matchedLead, diffSec: diff })
+      }
+    }
+  }
+  return due
+}
+
+// Refreshes registered contest snapshots from live data and drops contests that ended >6h ago.
+function syncRegistered(registeredMap, liveContests, nowSec) {
+  var now = isFinite(nowSec) ? nowSec : Math.floor(Date.now() / 1000)
+  var liveById = {}
+  if (Array.isArray(liveContests)) {
+    for (var i = 0; i < liveContests.length; i++) {
+      if (liveContests[i] && liveContests[i].id) liveById[liveContests[i].id] = liveContests[i]
+    }
+  }
+  var out = {}
+  var keys = Object.keys(registeredMap || {})
+  for (var j = 0; j < keys.length && j < 100; j++) {
+    var id = safeId(keys[j], 80)
+    if (!id) continue
+    var existing = registeredMap[keys[j]]
+    if (!existing || typeof existing !== "object" || !existing.id) continue
+    var fresh = liveById[id]
+    var source = fresh || existing
+    var validUrl = safeContestUrl(source.url)
+    if (!validUrl || !isValidEpoch(source.startSec) || !isValidDuration(source.durationSec)) continue
+    var endSec = Math.floor(Number(source.startSec)) + Math.floor(Number(source.durationSec))
+    if (endSec + 21600 < now) continue
+    out[id] = {
+      id: id,
+      platform: cleanDisplayText(source.platform, 8),
+      platformName: cleanDisplayText(source.platformName || PLATFORM_NAMES[source.platform] || source.platform, 24),
+      name: cleanDisplayText(source.name, MAX_TEXT_LEN),
+      category: cleanDisplayText(source.category, 32) || "Contest",
+      hostType: source.hostType === "official" ? "official" : "external",
+      isOfficial: source.hostType === "official",
+      tags: Array.isArray(source.tags) ? source.tags : extractTags(source.platform, source.name, id.split(":").slice(1).join(":")),
+      startSec: Math.floor(Number(source.startSec)),
+      durationSec: Math.floor(Number(source.durationSec)),
+      endSec: endSec,
+      url: validUrl,
+      isLive: Math.floor(Number(source.startSec)) <= now && endSec > now,
+      registeredAt: isFinite(Number(existing.registeredAt)) ? Math.floor(Number(existing.registeredAt)) : now
+    }
+  }
+  return out
+}
+
+// Exact 30 min & 5 min reminders for registered contests (ignores reminderTags filter).
+function findDueRegisteredReminders(registeredMap, nowSec, sentMap) {
+  var now = isFinite(nowSec) ? nowSec : Math.floor(Date.now() / 1000)
+  var reg = registeredMap || {}
+  var sent = sentMap || {}
+  var due = []
+  var keys = Object.keys(reg)
+  for (var i = 0; i < keys.length; i++) {
+    var c = reg[keys[i]]
+    if (!c || !c.id || !isValidEpoch(c.startSec)) continue
+    var diff = c.startSec - now
+    if (diff <= 0) continue
+
+    // Check smallest lead window first (5m, then 30m) so registering at T-20m
+    // doesn't spuriously fire the 30m alert.
+    var matchedLead = -1
+    for (var j = REGISTERED_LEADS.length - 1; j >= 0; j--) {
+      if (diff <= REGISTERED_LEADS[j] * 60) {
+        matchedLead = REGISTERED_LEADS[j]
+        break
+      }
+    }
+    if (matchedLead > 0) {
+      var key = "reg:" + c.id + "@" + matchedLead
       if (!sent[key]) {
         due.push({ key: key, contest: c, leadMin: matchedLead, diffSec: diff })
       }

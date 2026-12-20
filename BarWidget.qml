@@ -17,6 +17,7 @@ BarWidget {
   property bool popupOpen: false
   property bool loading: false
   property string errorText: ""
+  property string activeTab: "upcoming"
   property string activeFilter: "ALL"
   property string hostFilter: "all"
   property string timezone: "IST"
@@ -31,6 +32,8 @@ BarWidget {
 
   property var contestsByPlatform: ({ CF: [], AC: [], CC: [], LC: [] })
   property var contests: []
+  property var registeredMap: ({})
+  property var pendingConfirmContest: null
   property int nowSec: Math.floor(Date.now() / 1000)
   property int lastUpdatedSec: 0
   property int pendingFetches: 0
@@ -105,6 +108,13 @@ BarWidget {
       root.timezone = Model.safeTimezone(parsed.timezone)
       ov.timezone = true
     }
+    if (typeof parsed.activeTab === "string") {
+      root.activeTab = parsed.activeTab === "registered" ? "registered" : "upcoming"
+      ov.activeTab = true
+    }
+    if (parsed.registeredMap && typeof parsed.registeredMap === "object") {
+      root.registeredMap = Model.syncRegistered(parsed.registeredMap, root.contests, Math.floor(Date.now() / 1000))
+    }
     if (typeof parsed.autoRefresh === "boolean") {
       root.autoRefresh = parsed.autoRefresh
       ov.autoRefresh = true
@@ -149,11 +159,13 @@ BarWidget {
   function savePersistedState() {
     if (!root.statePath) return
     var payload = {
+      activeTab: root.activeTab,
       timezone: root.timezone,
       autoRefresh: root.autoRefresh,
       remindersEnabled: root.remindersEnabled,
       hostFilter: root.hostFilter,
       reminderTags: root.reminderTags,
+      registeredMap: root.registeredMap,
       mutedIds: root.mutedIds,
       sentReminders: root.sentReminders
     }
@@ -166,10 +178,57 @@ BarWidget {
     root.userOverrides = ov
   }
 
-  function openUrl(rawUrl) {
+  function openUrl(rawUrl, contestForPrompt) {
     var safe = Model.safeContestUrl(rawUrl)
     if (!safe) return
     Quickshell.execDetached(["xdg-open", safe])
+    if (contestForPrompt && contestForPrompt.id && !root.registeredMap[contestForPrompt.id]) {
+      root.pendingConfirmContest = contestForPrompt
+    }
+  }
+
+  function setActiveTab(tab) {
+    root.activeTab = tab === "registered" ? "registered" : "upcoming"
+    root.savePersistedState()
+  }
+
+  function toggleRegistered(contest) {
+    if (!contest || !contest.id) return
+    var id = Model.safeId(contest.id, 80)
+    if (!id) return
+    var reg = Object.assign({}, root.registeredMap)
+    var sent = Object.assign({}, root.sentReminders)
+    if (reg[id]) {
+      delete reg[id]
+      delete sent["reg:" + id + "@30"]
+      delete sent["reg:" + id + "@5"]
+    } else {
+      var safeUrl = Model.safeContestUrl(contest.url)
+      if (!safeUrl) return
+      reg[id] = {
+        id: id,
+        platform: String(contest.platform || ""),
+        platformName: String(contest.platformName || ""),
+        name: Model.cleanDisplayText(contest.name, 140),
+        category: Model.cleanDisplayText(contest.category, 32),
+        hostType: contest.hostType === "official" ? "official" : "external",
+        isOfficial: contest.hostType === "official",
+        tags: Array.isArray(contest.tags) ? contest.tags : [],
+        startSec: Math.floor(Number(contest.startSec)),
+        durationSec: Math.floor(Number(contest.durationSec)),
+        endSec: Math.floor(Number(contest.endSec)),
+        url: safeUrl,
+        isLive: contest.startSec <= root.nowSec && contest.endSec > root.nowSec,
+        registeredAt: root.nowSec
+      }
+    }
+    root.registeredMap = reg
+    root.sentReminders = sent
+    if (root.pendingConfirmContest && root.pendingConfirmContest.id === id) {
+      root.pendingConfirmContest = null
+    }
+    root.savePersistedState()
+    root.checkReminders()
   }
 
   function cycleTimezone() {
@@ -224,56 +283,88 @@ BarWidget {
 
   function rebuildContests() {
     root.contests = Model.mergeContests(root.contestsByPlatform, root.nowSec, root.enabledPlatforms)
+    root.registeredMap = Model.syncRegistered(root.registeredMap, root.contests, root.nowSec)
     root.checkReminders()
   }
 
+  function sendReminderNotification(headline, body, actionLabel, safeUrl, urgency) {
+    Quickshell.execDetached([
+      "omarchy-notification-send",
+      "--app-name", "CP Contests",
+      "-g", "󰔸",
+      "-u", urgency,
+      headline,
+      body,
+      "--action", actionLabel, "xdg-open", "--with", safeUrl
+    ])
+  }
+
   function checkReminders() {
-    if (!root.remindersEnabled || root.contests.length === 0) return
-    var due = Model.findDueReminders(
-      root.contests,
-      root.nowSec,
-      root.reminderLeadMinutes,
-      root.sentReminders,
-      root.mutedIds,
-      root.reminderTags
-    )
-    if (due.length === 0) return
-
     var updatedSent = Object.assign({}, root.sentReminders)
-    for (var i = 0; i < due.length && i < 3; i++) {
-      var item = due[i]
-      var c = item.contest
-      var safeUrl = Model.safeContestUrl(c.url)
-      if (!safeUrl) continue
-      updatedSent[item.key] = root.nowSec
+    var sentChanged = false
 
-      var safePlat = Model.neutralizeMarkup(c.platformName, 24)
-      var safeCat = Model.neutralizeMarkup(c.category, 32)
-      var safeName = Model.neutralizeMarkup(c.name, 120)
-      var startLabel = Model.neutralizeMarkup(Model.formatStartTime(c.startSec, root.timezone), 48)
-      var isNow = item.leadMin === 0
+    // 1. Exact 30 min & 5 min reminders for registered contests (always fire, ignore tag filter)
+    var regDue = Model.findDueRegisteredReminders(root.registeredMap, root.nowSec, updatedSent)
+    for (var r = 0; r < regDue.length && r < 3; r++) {
+      var ri = regDue[r]
+      var rc = ri.contest
+      var rUrl = Model.safeContestUrl(rc.url)
+      if (!rUrl) continue
+      updatedSent[ri.key] = root.nowSec
+      sentChanged = true
 
-      var headline = isNow
-        ? strings.t("notify.headline.live").arg(safePlat).arg(safeCat)
-        : strings.t("notify.headline.soon").arg(safePlat).arg(safeCat).arg(Model.formatCountdown(item.diffSec, false))
-      var body = isNow
-        ? strings.t("notify.body.live").arg(safeName)
-        : strings.t("notify.body").arg(safeName).arg(startLabel)
-      var actionLabel = isNow ? strings.t("notify.action.open") : strings.t("notify.action.register")
-      var urgency = (isNow || item.leadMin <= 15) ? "normal" : "low"
-
-      Quickshell.execDetached([
-        "omarchy-notification-send",
-        "--app-name", "CP Contests",
-        "-g", "󰔸",
-        "-u", urgency,
-        headline,
-        body,
-        "--action", actionLabel, "xdg-open", "--with", safeUrl
-      ])
+      var rPlat = Model.neutralizeMarkup(rc.platformName, 24)
+      var rCat = Model.neutralizeMarkup(rc.category, 32)
+      var rName = Model.neutralizeMarkup(rc.name, 120)
+      var rStart = Model.neutralizeMarkup(Model.formatStartTime(rc.startSec, root.timezone), 48)
+      var rHead = ri.leadMin <= 5
+        ? strings.t("notify.reg.headline.5")
+        : strings.t("notify.reg.headline").arg(Commons.I18n.formatNumber(ri.leadMin))
+      var rBody = strings.t("notify.reg.body").arg(rPlat).arg(rCat).arg(rName).arg(rStart)
+      root.sendReminderNotification(rHead, rBody, strings.t("notify.action.open"), rUrl, ri.leadMin <= 5 ? "critical" : "normal")
     }
-    root.sentReminders = updatedSent
-    root.savePersistedState()
+
+    // 2. General tag-filtered reminders for non-registered contests
+    if (root.remindersEnabled && root.contests.length > 0) {
+      var due = Model.findDueReminders(
+        root.contests,
+        root.nowSec,
+        root.reminderLeadMinutes,
+        updatedSent,
+        root.mutedIds,
+        root.reminderTags,
+        root.registeredMap
+      )
+      for (var i = 0; i < due.length && i < 3; i++) {
+        var item = due[i]
+        var c = item.contest
+        var safeUrl = Model.safeContestUrl(c.url)
+        if (!safeUrl) continue
+        updatedSent[item.key] = root.nowSec
+        sentChanged = true
+
+        var safePlat = Model.neutralizeMarkup(c.platformName, 24)
+        var safeCat = Model.neutralizeMarkup(c.category, 32)
+        var safeName = Model.neutralizeMarkup(c.name, 120)
+        var startLabel = Model.neutralizeMarkup(Model.formatStartTime(c.startSec, root.timezone), 48)
+        var isNow = item.leadMin === 0
+
+        var headline = isNow
+          ? strings.t("notify.headline.live").arg(safePlat).arg(safeCat)
+          : strings.t("notify.headline.soon").arg(safePlat).arg(safeCat).arg(Model.formatCountdown(item.diffSec, false))
+        var body = isNow
+          ? strings.t("notify.body.live").arg(safeName)
+          : strings.t("notify.body").arg(safeName).arg(startLabel)
+        var actionLabel = isNow ? strings.t("notify.action.open") : strings.t("notify.action.register")
+        var urgency = (isNow || item.leadMin <= 15) ? "normal" : "low"
+        root.sendReminderNotification(headline, body, actionLabel, safeUrl, urgency)
+      }
+    }
+
+    if (sentChanged) {
+      root.sentReminders = updatedSent
+      root.savePersistedState()
+    }
   }
 
   function refresh() {
@@ -319,9 +410,36 @@ BarWidget {
     }
   }
 
-  // Prefer the soonest short live contest (<= 6h) or the soonest upcoming contest
-  // for the bar pill so multi-week marathon challenges don't freeze the bar on LIVE.
+  readonly property var registeredList: {
+    var map = root.registeredMap || {}
+    var keys = Object.keys(map)
+    var out = []
+    for (var i = 0; i < keys.length; i++) {
+      var c = map[keys[i]]
+      if (c && c.endSec > root.nowSec - 21600) out.push(c)
+    }
+    out.sort(function(a, b) {
+      var aLive = a.startSec <= root.nowSec && a.endSec > root.nowSec
+      var bLive = b.startSec <= root.nowSec && b.endSec > root.nowSec
+      if (aLive !== bLive) return aLive ? -1 : 1
+      return a.startSec - b.startSec
+    })
+    return out
+  }
+
+  readonly property var nextSoonRegistered: {
+    var list = root.registeredList
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i]
+      if (c.endSec > root.nowSec && (c.startSec - root.nowSec) <= 86400) return c
+    }
+    return null
+  }
+
+  // Prefer the soonest registered contest within 24h (or short live <= 6h), otherwise
+  // the soonest short live contest or upcoming contest.
   readonly property var nextBarContest: {
+    if (root.nextSoonRegistered) return root.nextSoonRegistered
     var list = root.contests
     if (!Array.isArray(list) || list.length === 0) return null
     var shortLive = null
@@ -513,15 +631,16 @@ BarWidget {
     onTriggered: root.refresh()
   }
 
-  // Tick every 1s while popup is open for live countdowns, every 30s when closed.
+  // Tick every 1s while popup is open for live countdowns, every 15s when closed
+  // so registered 30m & 5m reminders fire promptly.
   Timer {
     id: tickTimer
-    interval: root.popupOpen ? 1000 : 30000
+    interval: root.popupOpen ? 1000 : 15000
     running: true
     repeat: true
     onTriggered: {
       root.nowSec = Math.floor(Date.now() / 1000)
-      if (root.contests.length > 0) root.checkReminders()
+      if (root.contests.length > 0 || root.registeredList.length > 0) root.checkReminders()
     }
   }
 
@@ -646,8 +765,8 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(436))
-    contentHeight: popup.fittedContentHeight(contentColumn.implicitHeight, Style.space(620))
+    contentWidth: popup.fittedContentWidth(Style.space(444))
+    contentHeight: popup.fittedContentHeight(contentColumn.implicitHeight, Style.space(640))
 
     Column {
       id: contentColumn
@@ -759,8 +878,201 @@ BarWidget {
         }
       }
 
+      // Primary tabs: Upcoming vs Registered
+      Row {
+        width: parent.width
+        spacing: Style.space(6)
+
+        Repeater {
+          model: [
+            { tab: "upcoming", labelKey: "tab.upcoming", count: root.contests.length },
+            { tab: "registered", labelKey: "tab.registered", count: root.registeredList.length }
+          ]
+
+          delegate: BorderSurface {
+            id: mainTabBtn
+            required property var modelData
+            readonly property bool selected: root.activeTab === modelData.tab
+
+            width: (parent.width - Style.space(6)) / 2
+            height: Style.space(28)
+            radius: Style.cornerRadius
+            color: selected
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
+              : (tabMouse.containsMouse
+                ? Style.hoverFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.05))
+            borderSpec: selected
+              ? Border.controlSpec("hover-cursor", Commons.Color.accent, Commons.Color.accent)
+              : Border.controlSpec("normal", Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.12), Commons.Color.accent)
+
+            PlainText {
+              anchors.centerIn: parent
+              text: strings.t(mainTabBtn.modelData.labelKey) + "  " + Commons.I18n.formatNumber(mainTabBtn.modelData.count)
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: mainTabBtn.selected
+            }
+
+            MouseArea {
+              id: tabMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.setActiveTab(mainTabBtn.modelData.tab)
+            }
+          }
+        }
+      }
+
+      // Prompt banner right after clicking Register on an untracked contest
+      BorderSurface {
+        visible: !!root.pendingConfirmContest && !root.registeredMap[root.pendingConfirmContest.id]
+        width: parent.width
+        height: Style.space(32)
+        radius: Style.cornerRadius
+        color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.14)
+        borderSpec: Border.controlSpec("normal", Commons.Color.accent, Commons.Color.accent)
+
+        Item {
+          anchors.fill: parent
+          anchors.leftMargin: Style.space(10)
+          anchors.rightMargin: Style.space(8)
+
+          PlainText {
+            anchors.left: parent.left
+            anchors.right: promptActions.left
+            anchors.rightMargin: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.pendingConfirmContest
+              ? strings.t("reg.prompt").arg(root.pendingConfirmContest.name)
+              : ""
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption - 1
+            elide: Text.ElideRight
+          }
+
+          Row {
+            id: promptActions
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(4)
+
+            BorderSurface {
+              width: promptYes.implicitWidth + Style.space(10)
+              height: Style.space(20)
+              radius: Style.cornerRadius
+              color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.25)
+              borderSpec: Border.controlSpec("normal", Commons.Color.accent, Commons.Color.accent)
+
+              PlainText {
+                id: promptYes
+                anchors.centerIn: parent
+                text: strings.t("reg.track")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption - 2
+                font.bold: true
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.toggleRegistered(root.pendingConfirmContest)
+              }
+            }
+
+            BorderSurface {
+              width: Style.space(20)
+              height: Style.space(20)
+              radius: Style.cornerRadius
+              color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
+              borderSpec: Border.none()
+
+              PlainText {
+                anchors.centerIn: parent
+                text: "󰅖"
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption - 2
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.pendingConfirmContest = null
+              }
+            }
+          }
+        }
+      }
+
+      // Pinned "next registered" banner inside Upcoming view
+      BorderSurface {
+        visible: root.activeTab === "upcoming" && !!root.nextSoonRegistered
+        width: parent.width
+        height: Style.space(28)
+        radius: Style.cornerRadius
+        color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.1)
+        borderSpec: Border.controlSpec("normal", Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35), Commons.Color.accent)
+
+        Item {
+          anchors.fill: parent
+          anchors.leftMargin: Style.space(10)
+          anchors.rightMargin: Style.space(8)
+
+          PlainText {
+            anchors.left: parent.left
+            anchors.right: nextRegViewBtn.left
+            anchors.rightMargin: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
+            text: {
+              var nr = root.nextSoonRegistered
+              if (!nr) return ""
+              var isL = nr.startSec <= root.nowSec
+              var timing = isL ? strings.t("badge.live") : ("in " + Model.formatCountdown(nr.startSec - root.nowSec, false))
+              return strings.t("reg.banner").arg(nr.platform).arg(nr.category).arg(timing)
+            }
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption - 1
+            elide: Text.ElideRight
+          }
+
+          BorderSurface {
+            id: nextRegViewBtn
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: nextRegViewLbl.implicitWidth + Style.space(10)
+            height: Style.space(18)
+            radius: Style.cornerRadius
+            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
+            borderSpec: Border.none()
+
+            PlainText {
+              id: nextRegViewLbl
+              anchors.centerIn: parent
+              text: strings.t("reg.banner.view")
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption - 2
+              font.bold: true
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.setActiveTab("registered")
+            }
+          }
+        }
+      }
+
       // Platform filter tabs
       Flow {
+        visible: root.activeTab === "upcoming"
         width: parent.width
         spacing: Style.space(6)
 
@@ -813,6 +1125,7 @@ BarWidget {
 
       // Host segregation tabs (All / Official site-hosted / External & sponsored)
       Row {
+        visible: root.activeTab === "upcoming"
         width: parent.width
         spacing: Style.space(6)
 
@@ -894,9 +1207,299 @@ BarWidget {
         }
       }
 
+      // Registered view info banner
+      BorderSurface {
+        visible: root.activeTab === "registered"
+        width: parent.width
+        height: regNoteTxt.implicitHeight + Style.space(10)
+        radius: Style.cornerRadius
+        color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
+        borderSpec: Border.controlSpec("normal", Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.28), Commons.Color.accent)
+
+        PlainText {
+          id: regNoteTxt
+          anchors.centerIn: parent
+          width: parent.width - Style.space(16)
+          text: strings.t("reg.note")
+          color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.78)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption - 1
+          wrapMode: Text.WordWrap
+        }
+      }
+
+      // Registered empty state
+      Item {
+        visible: root.activeTab === "registered" && root.registeredList.length === 0
+        width: parent.width
+        height: Style.space(90)
+
+        PlainText {
+          anchors.centerIn: parent
+          width: parent.width - Style.space(24)
+          horizontalAlignment: Text.AlignHCenter
+          text: strings.t("reg.empty")
+          color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.68)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+      }
+
+      // Registered contests list (with 30m & 5m alarm status pills)
+      Flickable {
+        id: regFlick
+        visible: root.activeTab === "registered" && root.registeredList.length > 0
+        width: parent.width
+        height: Math.min(regCol.implicitHeight, root.tagDrawerOpen ? Style.space(270) : Style.space(350))
+        contentWidth: width
+        contentHeight: regCol.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
+        ScrollBar.vertical: ScrollBar {
+          policy: regFlick.contentHeight > regFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        }
+
+        Column {
+          id: regCol
+          width: regFlick.width
+          spacing: Style.space(7)
+
+          Repeater {
+            model: root.registeredList
+
+            delegate: BorderSurface {
+              id: rCard
+              required property var modelData
+              readonly property bool liveNow: modelData.startSec <= root.nowSec && modelData.endSec > root.nowSec
+              readonly property color platColor: root.platformAccentColor(modelData.platform || "")
+
+              width: regCol.width
+              height: rCardCol.implicitHeight + Style.space(16)
+              radius: Style.cornerRadius
+              color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.055)
+              borderSpec: Border.controlSpec("normal", Commons.Color.accent, Commons.Color.accent)
+
+              Column {
+                id: rCardCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+                spacing: Style.space(5)
+
+                Item {
+                  width: parent.width
+                  height: Style.space(18)
+
+                  Row {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(5)
+
+                    Rectangle {
+                      width: rPlatTxt.implicitWidth + Style.space(10)
+                      height: Style.space(18)
+                      radius: Math.max(3, Style.cornerRadius * 0.6)
+                      color: Qt.rgba(rCard.platColor.r, rCard.platColor.g, rCard.platColor.b, 0.22)
+                      border.width: 1
+                      border.color: Qt.rgba(rCard.platColor.r, rCard.platColor.g, rCard.platColor.b, 0.55)
+
+                      PlainText {
+                        id: rPlatTxt
+                        anchors.centerIn: parent
+                        text: rCard.modelData.platform || ""
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption - 1
+                        font.bold: true
+                      }
+                    }
+
+                    Rectangle {
+                      width: rCatTxt.implicitWidth + Style.space(10)
+                      height: Style.space(18)
+                      radius: Math.max(3, Style.cornerRadius * 0.6)
+                      color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.1)
+
+                      PlainText {
+                        id: rCatTxt
+                        anchors.centerIn: parent
+                        text: rCard.modelData.category || ""
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption - 1
+                        font.bold: true
+                      }
+                    }
+
+                    Rectangle {
+                      visible: rCard.modelData.hostType !== "official"
+                      width: rExtTxt.implicitWidth + Style.space(8)
+                      height: Style.space(18)
+                      radius: Math.max(3, Style.cornerRadius * 0.6)
+                      color: "transparent"
+                      border.width: 1
+                      border.color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.24)
+
+                      PlainText {
+                        id: rExtTxt
+                        anchors.centerIn: parent
+                        text: strings.t("badge.external")
+                        color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.72)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption - 2
+                      }
+                    }
+                  }
+
+                  PlainText {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.countdownLabel(rCard.modelData)
+                    color: rCard.liveNow ? Commons.Color.popups.text : Commons.Color.accent
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                  }
+                }
+
+                PlainText {
+                  width: parent.width
+                  text: rCard.modelData.name || ""
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                  wrapMode: Text.WordWrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                }
+
+                PlainText {
+                  width: parent.width
+                  text: Model.formatStartTime(rCard.modelData.startSec, root.timezone)
+                    + " · " + Model.formatDuration(rCard.modelData.durationSec)
+                  color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.7)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+
+                Item {
+                  width: parent.width
+                  height: Style.space(22)
+
+                  Row {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(5)
+
+                    Repeater {
+                      model: [30, 5]
+
+                      delegate: Rectangle {
+                        required property int modelData
+                        readonly property string key: "reg:" + rCard.modelData.id + "@" + modelData
+                        readonly property bool isSent: root.sentReminders[key] !== undefined
+                        readonly property bool isPassed: !isSent && (rCard.modelData.startSec - modelData * 60) <= root.nowSec
+
+                        width: alarmTxt.implicitWidth + Style.space(10)
+                        height: Style.space(18)
+                        radius: Style.space(9)
+                        color: (isSent || isPassed)
+                          ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.06)
+                          : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.2)
+                        border.width: 1
+                        border.color: (isSent || isPassed)
+                          ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.14)
+                          : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.5)
+
+                        PlainText {
+                          id: alarmTxt
+                          anchors.centerIn: parent
+                          text: isSent
+                            ? strings.t("reg.pill.sent").arg(modelData)
+                            : (isPassed ? strings.t("reg.pill.passed").arg(modelData) : strings.t("reg.pill.armed").arg(modelData))
+                          color: (isSent || isPassed)
+                            ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.45)
+                            : Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 2
+                          font.bold: !(isSent || isPassed)
+                        }
+                      }
+                    }
+                  }
+
+                  Row {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(5)
+
+                    BorderSurface {
+                      width: unregTxt.implicitWidth + Style.space(10)
+                      height: Style.space(20)
+                      radius: Style.cornerRadius
+                      color: unregMouse.containsMouse
+                        ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.22)
+                        : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
+                      borderSpec: Border.none()
+
+                      PlainText {
+                        id: unregTxt
+                        anchors.centerIn: parent
+                        text: strings.t("reg.unregister")
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption - 2
+                      }
+
+                      MouseArea {
+                        id: unregMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.toggleRegistered(rCard.modelData)
+                      }
+                    }
+
+                    BorderSurface {
+                      width: rOpenTxt.implicitWidth + Style.space(10)
+                      height: Style.space(20)
+                      radius: Style.cornerRadius
+                      color: Qt.rgba(rCard.platColor.r, rCard.platColor.g, rCard.platColor.b, 0.22)
+                      borderSpec: Border.none()
+
+                      PlainText {
+                        id: rOpenTxt
+                        anchors.centerIn: parent
+                        text: strings.t("action.open") + " 󰏌"
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption - 2
+                        font.bold: true
+                      }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.openUrl(rCard.modelData.url, null)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
       // Loading / empty state
       Item {
-        visible: root.filteredContests.length === 0
+        visible: root.activeTab === "upcoming" && root.filteredContests.length === 0
         width: parent.width
         height: Style.space(78)
 
@@ -915,9 +1518,9 @@ BarWidget {
       // Scrollable contest list (segregated into Hosted by site vs External / sponsored)
       Flickable {
         id: listFlick
-        visible: root.filteredContests.length > 0
+        visible: root.activeTab === "upcoming" && root.filteredContests.length > 0
         width: parent.width
-        height: Math.min(listColumn.implicitHeight, root.tagDrawerOpen ? Style.space(285) : Style.space(365))
+        height: Math.min(listColumn.implicitHeight, root.tagDrawerOpen ? Style.space(245) : Style.space(325))
         contentWidth: width
         contentHeight: listColumn.implicitHeight
         clip: true
@@ -997,7 +1600,7 @@ BarWidget {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: if (rowDelegate.contest) root.openUrl(card.cData.url)
+                  onClicked: if (rowDelegate.contest) root.openUrl(card.cData.url, root.registeredMap[card.cData.id] ? null : card.cData)
                 }
 
                 Column {
@@ -1162,7 +1765,7 @@ BarWidget {
                     PlainText {
                       anchors.left: parent.left
                       anchors.verticalCenter: parent.verticalCenter
-                      width: parent.width - ctaPill.width - Style.space(8)
+                      width: parent.width - cardActionsRow.width - Style.space(8)
                       text: rowDelegate.contest
                         ? (Model.formatStartTime(card.cData.startSec, root.timezone)
                           + " · " + Model.formatDuration(card.cData.durationSec))
@@ -1173,23 +1776,64 @@ BarWidget {
                       elide: Text.ElideRight
                     }
 
-                    Rectangle {
-                      id: ctaPill
+                    Row {
+                      id: cardActionsRow
                       anchors.right: parent.right
                       anchors.verticalCenter: parent.verticalCenter
-                      width: ctaText.implicitWidth + Style.space(12)
-                      height: Style.space(20)
-                      radius: Math.max(3, Style.cornerRadius * 0.6)
-                      color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.18)
+                      spacing: Style.space(5)
 
-                      PlainText {
-                        id: ctaText
-                        anchors.centerIn: parent
-                        text: (card.liveNow ? strings.t("action.open") : strings.t("action.register")) + " 󰏌"
-                        color: Commons.Color.popups.text
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption - 1
-                        font.bold: true
+                      BorderSurface {
+                        readonly property bool tracked: !!rowDelegate.contest && !!root.registeredMap[card.cData.id]
+                        width: trackLbl.implicitWidth + Style.space(10)
+                        height: Style.space(20)
+                        radius: Math.max(3, Style.cornerRadius * 0.6)
+                        color: tracked
+                          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
+                          : (trackMouse.containsMouse
+                            ? Style.hoverFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                            : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08))
+                        borderSpec: tracked
+                          ? Border.controlSpec("normal", Commons.Color.accent, Commons.Color.accent)
+                          : Border.none()
+
+                        PlainText {
+                          id: trackLbl
+                          anchors.centerIn: parent
+                          text: parent.tracked ? strings.t("reg.tracked") : strings.t("reg.track")
+                          color: Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 2
+                          font.bold: parent.tracked
+                        }
+
+                        MouseArea {
+                          id: trackMouse
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: function(mouse) {
+                            mouse.accepted = true
+                            if (rowDelegate.contest) root.toggleRegistered(card.cData)
+                          }
+                        }
+                      }
+
+                      Rectangle {
+                        id: ctaPill
+                        width: ctaText.implicitWidth + Style.space(12)
+                        height: Style.space(20)
+                        radius: Math.max(3, Style.cornerRadius * 0.6)
+                        color: Qt.rgba(card.platColor.r, card.platColor.g, card.platColor.b, 0.18)
+
+                        PlainText {
+                          id: ctaText
+                          anchors.centerIn: parent
+                          text: (card.liveNow ? strings.t("action.open") : strings.t("action.register")) + " 󰏌"
+                          color: Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 1
+                          font.bold: true
+                        }
                       }
                     }
                   }

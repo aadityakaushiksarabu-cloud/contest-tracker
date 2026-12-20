@@ -267,4 +267,71 @@ assert.strictEqual(dueBeg[0].key, "AC:1@0");
 const normTags = M.normalizeReminderTags(["Div. 2", "<script>alert(1)</script>", "Beginner", "Div. 2", "Bogus"]);
 assert.deepStrictEqual(Array.from(normTags), ["Div. 2", "Beginner"]);
 
+// 12. Registered contests: sync + 30m/5m reminders + no double-notify
+const regMap = {
+  "CF:10": {
+    id: "CF:10",
+    platform: "CF",
+    platformName: "Codeforces",
+    name: "Old R10",
+    category: "Div. 3",
+    hostType: "official",
+    tags: ["Div. 3"],
+    startSec: now + 1500, // 25m from now -> triggers 30m reminder even though tag filter is ["Beginner"]
+    durationSec: 7200,
+    endSec: now + 8700,
+    url: "https://codeforces.com/contestRegistration/10",
+    registeredAt: now - 300
+  },
+  "AC:abc9": {
+    id: "AC:abc9",
+    platform: "AC",
+    platformName: "AtCoder",
+    name: "ABC 9",
+    category: "Beginner",
+    hostType: "official",
+    tags: ["Beginner"],
+    startSec: now + 240, // 4m from now -> triggers 5m reminder
+    durationSec: 6000,
+    endSec: now + 6240,
+    url: "https://atcoder.jp/contests/abc9",
+    registeredAt: now - 900
+  },
+  "CF:OLD": {
+    id: "CF:OLD",
+    platform: "CF",
+    name: "Expired",
+    category: "Div. 2",
+    startSec: now - 35000,
+    durationSec: 7200,
+    endSec: now - 27800,
+    url: "https://codeforces.com/contest/1"
+  }
+};
+const syncedReg = M.syncRegistered(
+  regMap,
+  [{ id: "CF:10", platform: "CF", platformName: "Codeforces", name: "Fresh R10", category: "Div. 3", hostType: "official", tags: ["Div. 3"], startSec: now + 1500, durationSec: 7200, endSec: now + 8700, url: "https://codeforces.com/contestRegistration/10" }],
+  now
+);
+assert.ok(syncedReg["CF:10"]);
+assert.strictEqual(syncedReg["CF:10"].name, "Fresh R10");
+assert.ok(!syncedReg["CF:OLD"], "contests ended >6h ago must be pruned");
+
+const regDue = M.findDueRegisteredReminders(syncedReg, now, {});
+assert.strictEqual(regDue.length, 2);
+assert.ok(regDue.some((r) => r.key === "reg:CF:10@30" && r.leadMin === 30));
+assert.ok(regDue.some((r) => r.key === "reg:AC:abc9@5" && r.leadMin === 5));
+
+// Already-sent 30m does not re-fire
+const regDueAfter = M.findDueRegisteredReminders(syncedReg, now, { "reg:CF:10@30": now - 5 });
+assert.strictEqual(regDueAfter.length, 1);
+assert.strictEqual(regDueAfter[0].key, "reg:AC:abc9@5");
+
+// General reminders skip registered contests
+const genSkipReg = M.findDueReminders(
+  [{ id: "CF:10", startSec: now + 1500, endSec: now + 8700, platform: "CF", name: "Fresh R10", category: "Div. 3", tags: ["Div. 3"], url: "https://codeforces.com/contestRegistration/10" }],
+  now, [60, 15], {}, {}, [], syncedReg
+);
+assert.strictEqual(genSkipReg.length, 0);
+
 console.log("ALL MODEL TESTS PASSED");
