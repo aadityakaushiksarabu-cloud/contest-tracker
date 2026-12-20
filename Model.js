@@ -73,8 +73,8 @@ function decodeHtmlEntities(str) {
     .replace(/&#x0*27;/gi, "'")
     .replace(/&apos;/gi, "'")
     .replace(/&nbsp;/gi, " ")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
+    .replace(/&lt;|&#0*60;|&#x0*3c;/gi, "<")
+    .replace(/&gt;|&#0*62;|&#x0*3e;/gi, ">")
 }
 
 function stripTags(str) {
@@ -348,7 +348,7 @@ function makeContest(platform, rawId, name, category, startSec, durationSec, url
 }
 
 function parseCodeforces(jsonText, nowSec) {
-  if (!jsonText || jsonText.length > 2 * 1024 * 1024) return []
+  if (!jsonText || typeof jsonText !== "string" || jsonText.length > 2 * 1024 * 1024) return []
   var parsed
   try { parsed = JSON.parse(jsonText) } catch (e) { return [] }
   if (!parsed || parsed.status !== "OK" || !Array.isArray(parsed.result)) return []
@@ -356,7 +356,7 @@ function parseCodeforces(jsonText, nowSec) {
   var now = isFinite(nowSec) ? nowSec : Math.floor(Date.now() / 1000)
   var out = []
   var list = parsed.result
-  for (var i = 0; i < list.length && out.length < 30; i++) {
+  for (var i = 0; i < list.length && i < 2000 && out.length < 30; i++) {
     var item = list[i]
     if (!item || typeof item !== "object") continue
     var phase = String(item.phase || "")
@@ -510,7 +510,7 @@ function parseAtCoder(htmlText, nowSec) {
 function parseCodeChefList(arr, now, forceLive) {
   if (!Array.isArray(arr)) return []
   var out = []
-  for (var i = 0; i < arr.length && out.length < 20; i++) {
+  for (var i = 0; i < arr.length && i < 200 && out.length < 20; i++) {
     var item = arr[i]
     if (!item || typeof item !== "object") continue
     var code = safeId(item.contest_code, 40)
@@ -543,7 +543,7 @@ function parseCodeChefList(arr, now, forceLive) {
 }
 
 function parseCodeChef(jsonText, nowSec) {
-  if (!jsonText || jsonText.length > 2 * 1024 * 1024) return []
+  if (!jsonText || typeof jsonText !== "string" || jsonText.length > 2 * 1024 * 1024) return []
   var parsed
   try { parsed = JSON.parse(jsonText) } catch (e) { return [] }
   if (!parsed || typeof parsed !== "object") return []
@@ -554,14 +554,14 @@ function parseCodeChef(jsonText, nowSec) {
 }
 
 function parseLeetCode(jsonText, nowSec) {
-  if (!jsonText || jsonText.length > 1024 * 1024) return []
+  if (!jsonText || typeof jsonText !== "string" || jsonText.length > 1024 * 1024) return []
   var parsed
   try { parsed = JSON.parse(jsonText) } catch (e) { return [] }
   if (!parsed || !parsed.data || !Array.isArray(parsed.data.upcomingContests)) return []
   var now = isFinite(nowSec) ? nowSec : Math.floor(Date.now() / 1000)
   var list = parsed.data.upcomingContests
   var out = []
-  for (var i = 0; i < list.length && out.length < 15; i++) {
+  for (var i = 0; i < list.length && i < 100 && out.length < 15; i++) {
     var item = list[i]
     if (!item || typeof item !== "object") continue
     var slug = safeId(item.titleSlug, 64)

@@ -348,4 +348,16 @@ assert.ok(elapsedMs < 200, `parseAtCoder malformed input took too long: ${elapse
 // 14. Regression: state-file cap constant exists and is sensible
 assert.strictEqual(M.MAX_STATE_BYTES, 65536);
 
+// 15. Regression: numeric HTML entity markup is stripped & neutralized
+const numEnt = M.neutralizeMarkup("&#60;img src=x onerror=alert(1)&#62;&#x3C;script&#x3E;Round 7");
+assert.ok(!numEnt.includes("<") && !numEnt.includes(">"));
+assert.ok(!numEnt.includes("img") && !numEnt.includes("script"));
+assert.ok(numEnt.includes("Round 7"));
+
+// 16. Regression: huge JSON arrays of empty objects exit quickly due to iteration caps
+const t1 = Date.now();
+const bigEmpty = JSON.stringify({ status: "OK", result: new Array(100000).fill({}) });
+assert.strictEqual(M.parseCodeforces(bigEmpty, now).length, 0);
+assert.ok(Date.now() - t1 < 200, "parseCodeforces iteration cap too slow");
+
 console.log("ALL MODEL TESTS PASSED");

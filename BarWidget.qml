@@ -112,7 +112,7 @@ BarWidget {
       root.activeTab = parsed.activeTab === "registered" ? "registered" : "upcoming"
       ov.activeTab = true
     }
-    if (parsed.registeredMap && typeof parsed.registeredMap === "object") {
+    if (parsed.registeredMap && typeof parsed.registeredMap === "object" && !Array.isArray(parsed.registeredMap)) {
       root.registeredMap = Model.syncRegistered(parsed.registeredMap, root.contests, Math.floor(Date.now() / 1000))
     }
     if (typeof parsed.autoRefresh === "boolean") {
@@ -134,7 +134,7 @@ BarWidget {
     root.userOverrides = ov
 
     var muted = {}
-    if (parsed.mutedIds && typeof parsed.mutedIds === "object") {
+    if (parsed.mutedIds && typeof parsed.mutedIds === "object" && !Array.isArray(parsed.mutedIds)) {
       var mk = Object.keys(parsed.mutedIds)
       for (var i = 0; i < mk.length && i < 100; i++) {
         var key = Model.safeId(mk[i], 80)
@@ -145,7 +145,7 @@ BarWidget {
 
     var sent = {}
     var cutoff = Math.floor(Date.now() / 1000) - 86400 * 3
-    if (parsed.sentReminders && typeof parsed.sentReminders === "object") {
+    if (parsed.sentReminders && typeof parsed.sentReminders === "object" && !Array.isArray(parsed.sentReminders)) {
       var sk = Object.keys(parsed.sentReminders)
       for (var j = 0; j < sk.length && j < 200; j++) {
         var rkey = Model.safeId(sk[j], 96)
@@ -158,6 +158,22 @@ BarWidget {
 
   function savePersistedState() {
     if (!root.statePath) return
+    var now = Math.floor(Date.now() / 1000)
+    var cutoff = now - 86400 * 3
+    var prunedSent = {}
+    var sentKeys = Object.keys(root.sentReminders || {})
+    for (var s = 0; s < sentKeys.length && s < 200; s++) {
+      var sk = Model.safeId(sentKeys[s], 96)
+      var ts = Number(root.sentReminders[sentKeys[s]])
+      if (sk && isFinite(ts) && ts >= cutoff) prunedSent[sk] = ts
+    }
+    var prunedMuted = {}
+    var mutedKeys = Object.keys(root.mutedIds || {})
+    for (var m = 0; m < mutedKeys.length && m < 100; m++) {
+      var mk = Model.safeId(mutedKeys[m], 80)
+      if (mk && root.mutedIds[mutedKeys[m]] === true) prunedMuted[mk] = true
+    }
+    var syncedReg = Model.syncRegistered(root.registeredMap, root.contests, now)
     var payload = {
       activeTab: root.activeTab,
       timezone: root.timezone,
@@ -165,9 +181,9 @@ BarWidget {
       remindersEnabled: root.remindersEnabled,
       hostFilter: root.hostFilter,
       reminderTags: root.reminderTags,
-      registeredMap: root.registeredMap,
-      mutedIds: root.mutedIds,
-      sentReminders: root.sentReminders
+      registeredMap: syncedReg,
+      mutedIds: prunedMuted,
+      sentReminders: prunedSent
     }
     var serialized = JSON.stringify(payload, null, 2)
     if (serialized.length > Model.MAX_STATE_BYTES) return
@@ -209,13 +225,13 @@ BarWidget {
       if (!safeUrl) return
       reg[id] = {
         id: id,
-        platform: String(contest.platform || ""),
-        platformName: String(contest.platformName || ""),
+        platform: Model.cleanDisplayText(contest.platform, 8),
+        platformName: Model.cleanDisplayText(contest.platformName || Model.PLATFORM_NAMES[contest.platform] || contest.platform, 24),
         name: Model.cleanDisplayText(contest.name, 140),
         category: Model.cleanDisplayText(contest.category, 32),
         hostType: contest.hostType === "official" ? "official" : "external",
         isOfficial: contest.hostType === "official",
-        tags: Array.isArray(contest.tags) ? contest.tags : [],
+        tags: Model.normalizeReminderTags(contest.tags),
         startSec: Math.floor(Number(contest.startSec)),
         durationSec: Math.floor(Number(contest.durationSec)),
         endSec: Math.floor(Number(contest.endSec)),
